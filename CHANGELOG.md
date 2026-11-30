@@ -5,6 +5,35 @@ All notable changes to **printworthy** are recorded here. Format loosely follows
 
 ## Unreleased
 
+### Added
+- **Certificate baseline = the uploaded file** (`core/_upload_baseline.py`). The
+  repair certificate measured the fix against the analysis copy (welded, maybe
+  decimated) and so could not see anything ingress processing did first. Every
+  fix is now also measured against the user's own file: % of the uploaded
+  surface within tolerance, max/p99 deviation (exact, queried against the small
+  output), plus pieces / watertight / surface area upload vs output — geometry
+  alone cannot see a shatter-and-seal (controls: it reads 100% kept / 0.000 mm),
+  the piece count can. The headline fidelity line, the review's trust numbers
+  (worse of repair-step and vs-upload) and a top review warning use it; a
+  fragmented output can never be a PASS. Corpus: 69/69 measured; vs-upload max
+  deviation averages 0.157 mm (repair step alone claimed 0.012 mm); flags 4
+  Hunyuan meshes that decimation still splits (crane 28 → 293 pieces).
+- **`--thicken` / `prep(thicken=True)`: targeted thin-wall thickening**
+  (`core/_thicken.py`, opt-in, changes the shape). Walls under 2× nozzle are
+  pushed outward along their own face normals by half the shortfall each side,
+  feathered, in ONE pass from the measured thickness; rolled back if the part
+  comes out thinner or loses watertightness. On the 27 corpus meshes that FAIL:
+  24 → 12 FAIL (12 become printable; 8 roll back unchanged, mainly models that
+  are paper-thin everywhere; max offset ≤ 0.40 mm). Not checked: new
+  self-intersections between a thickened feature and a neighbour.
+
+### Changed
+- A sealed internal cavity is **INFO in FDM mode** (prints as an air pocket),
+  still blocking for resin/powder or unknown mode (`build_cert(mode=...)`).
+- After the automatic fix the headline says the issues "remain after the
+  automatic fix" instead of pointing back at "the free Fix"
+  (`preflight_core.cert_headline`, shared with the cavity cross-check).
+
 ### Fixed
 - **Textured GLBs over the 60k-face ingress cap were shattered before analysis.**
   `_mesh_util.decimate()` ran quadric decimation on the raw, seam-split mesh

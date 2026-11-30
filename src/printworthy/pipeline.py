@@ -453,6 +453,7 @@ def _review_base() -> dict:
     contract with the hosted UI: keys are stable, values may be None."""
     d = {k: None for k in (
         "verdict", "surface_kept_pct", "max_deviation_mm", "deviation_anchor",
+        "upload_baseline",
         "holes_filled_count", "top_issue_plain", "residual_issue_plain",
         "cavities_count", "material_savings_pct", "material_savings_note",
         "extents_x_mm", "extents_y_mm", "extents_z_mm", "extents_mm",
@@ -658,6 +659,26 @@ def _build_review(result, *, work_mesh, checks_before, checks_after,
                 if (isinstance(dev, (int, float)) and dev == dev
                         and dev != float("inf")):
                     d["max_deviation_mm"] = round(float(dev), 3)
+            # the trust line is measured against the USER'S FILE when we can:
+            # report the worse of (repair step) and (vs upload) -- the repair
+            # step alone is blind to what ingress processing did beforehand
+            ub = fx.get("upload_baseline")
+            if isinstance(ub, dict) and ub.get("ok"):
+                d["upload_baseline"] = {k: ub.get(k) for k in (
+                    "surface_kept_pct", "max_deviation_mm", "tol_mm",
+                    "upload_pieces", "output_pieces", "fragmented",
+                    "upload_watertight", "output_watertight")}
+                ukp, udv = ub.get("surface_kept_pct"), ub.get("max_deviation_mm")
+                if isinstance(ukp, (int, float)):
+                    cur = d["surface_kept_pct"]
+                    d["surface_kept_pct"] = round(float(
+                        ukp if cur is None or cert.get("rolled_back")
+                        else min(cur, ukp)), 1)
+                if isinstance(udv, (int, float)):
+                    cur = d["max_deviation_mm"]
+                    d["max_deviation_mm"] = round(float(
+                        udv if cur is None or cert.get("rolled_back")
+                        else max(cur, udv)), 3)
         d["deviation_anchor"] = _deviation_anchor(d["max_deviation_mm"])
         if isinstance(holes_before, int) and isinstance(holes_after, int):
             d["holes_filled_count"] = max(0, holes_before - holes_after)
@@ -770,6 +791,40 @@ def _build_review(result, *, work_mesh, checks_before, checks_after,
             thin_wall_min_mm=d["thin_wall_min_mm"],
             orientation_applied=d["orientation_applied"],
             source_watertight=d["source_watertight"])
+
+        # upload-baseline advisory: our processing must never fragment or
+        # silently lose the user's surface
+        ubr = d.get("upload_baseline") or {}
+        if ubr.get("fragmented"):
+            warns.insert(0, {
+                "severity": "check",
+                "fact_plain": (f"The prepared model is in {ubr.get('output_pieces')} "
+                               f"separate pieces; your file had "
+                               f"{ubr.get('upload_pieces')}."),
+                "consequence_plain": ("printworthy's own processing split it -- "
+                                      "this is not a fault in your model. Small "
+                                      "pieces can print as loose fragments or "
+                                      "be dropped by the slicer."),
+                "action_plain": ("Check the prepared file before printing, or "
+                                 "re-run without simplification (a higher "
+                                 "--max-faces / max_faces)."),
+                "part_name": "the whole model"})
+        fx_ = result.get("fix") if isinstance(result.get("fix"), dict) else {}
+        ubf = (fx_ or {}).get("upload_baseline") or {}
+        if ubf.get("kept_dropped"):
+            warns.append({
+                "severity": "check",
+                "fact_plain": (f"Only {ubf.get('surface_kept_pct'):.0f}% of your "
+                               f"uploaded surface is within "
+                               f"{ubf.get('tol_mm'):.2f} mm of the prepared "
+                               "model."),
+                "consequence_plain": ("Detail was lost before or during the "
+                                      "repair (usually the simplification of "
+                                      "a very large file)."),
+                "action_plain": ("Compare the prepared file with your original; "
+                                 "re-run with a higher --max-faces to keep "
+                                 "more detail."),
+                "part_name": "fine surface detail"})
 
         # warp advisory (opt-in; ESTIMATE, uncalibrated unless a coupon fitted)
         wch = (result.get("channels") or {}).get("warp") or {}
@@ -889,7 +944,7 @@ def prep(path_or_mesh, *, profile="generic_fdm", material=None, mode=None,
          preset=None,
          fix=True, orient=True, reinforce_load=None, reinforce_force_n=100.0,
          fem_warp=False, fem_strength=False, retopo=False, supports=False,
-         trust_camera=None,
+         trust_camera=None, thicken=False,
          out_dir=None, print_mm=None, nozzle_mm=None, max_faces=None,
          assume_unit=None, check_only=False, slicer_savings=True,
          verbose=False) -> dict:
@@ -944,6 +999,13 @@ def prep(path_or_mesh, *, profile="generic_fdm", material=None, mode=None,
                        and gated; the image-upload input surface to reach it
                        is a documented residual (see trust_map.py module
                        docstring / the design's INPUT-CONTRACT note).
+    thicken          : opt-in targeted thin-wall thickening after the fix
+                       (core._thicken): walls under 2x nozzle are pushed
+                       outward along their own face normals, feathered, ONE
+                       pass from the measured thickness; rolled back if the
+                       part comes out thinner or loses watertightness. Changes
+                       the shape (reported in mm and in the upload baseline);
+                       prep.stl carries it, fixed.stl/.glb stay the repair.
     out_dir          : where the package lands (default: a fresh temp dir).
     print_mm         : longest side of the printed part, mm. Default: keep the
                        mesh's own size if it looks like mm (5-500), else 60 mm.
@@ -968,7 +1030,7 @@ def prep(path_or_mesh, *, profile="generic_fdm", material=None, mode=None,
                      reinforce_force_n=reinforce_force_n, fem_warp=fem_warp,
                      fem_strength=fem_strength, retopo=retopo,
                      supports=supports, trust_camera=trust_camera,
-                     out_dir=out_dir,
+                     thicken=thicken, out_dir=out_dir,
                      print_mm=print_mm, nozzle_mm=nozzle_mm,
                      max_faces=max_faces, assume_unit=assume_unit,
                      check_only=check_only,
@@ -992,7 +1054,7 @@ def prep(path_or_mesh, *, profile="generic_fdm", material=None, mode=None,
 
 def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
           reinforce_load, reinforce_force_n, fem_warp, fem_strength, retopo,
-          supports=False, trust_camera=None,
+          supports=False, trust_camera=None, thicken=False,
           out_dir, print_mm, nozzle_mm, max_faces, assume_unit, check_only,
           slicer_savings, verbose):
     import numpy as np
@@ -1102,11 +1164,13 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
 
     # -- 1. load + guard ----------------------------------------------------
     src_path = None
+    baseline_src = None                 # the user's own file / mesh (certificate baseline)
     tri_original = None                 # facet count before any decimation
     decimation_used = False
     cap = int(max_faces) if max_faces else pc.DECIMATE_FACES
     if isinstance(path_or_mesh, (str, os.PathLike)):
         src_path = str(path_or_mesh)
+        baseline_src = src_path
         result["files"]["input"] = src_path
         try:
             mesh, lnotes = pc.load_and_guard(src_path, decimate_faces=cap)
@@ -1142,6 +1206,7 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
             result["report"] = report_mod.attach(result, md, js, out_dir)
             result["report_json"] = js
             return result
+        baseline_src = mesh                 # never mutated (baseline welds a copy)
         mesh = mesh.copy()
         if len(mesh.faces) > cap:
             from .core._mesh_util import decimate
@@ -1263,6 +1328,10 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
                      f"assume_unit to override)")
     if not (eff == eff) or eff <= 0:               # NaN/inf/zero -> safe default
         eff = DEFAULT_PRINT_MM
+    # the pure scale _scaled_to_mm applies -- reused to bring the UPLOAD into
+    # the same mm frame for the certificate baseline (step 4)
+    _proxy_ext = float((mesh.bounds[1] - mesh.bounds[0]).max())
+    frame_scale = (eff / _proxy_ext) if _proxy_ext > 0 else 1.0
     mesh_mm = pc._scaled_to_mm(mesh, eff)
     result["print_mm"] = eff
     result["units_source"] = units_source
@@ -1287,7 +1356,7 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
                   "print_mm": eff, "nozzle_mm": nozzle}
     result["channels"] = checks.get("channels", {})
     result["facts"] = checks.get("facts", {})
-    cert = stages.run("verdict", lambda: pc.build_cert(checks),
+    cert = stages.run("verdict", lambda: pc.build_cert(checks, mode=mode),
                       label="ranked issues + fixes") or \
         {"verdict": "WARN", "headline": "analysis incomplete", "issues": [],
          "good": []}
@@ -1317,6 +1386,33 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
                        label="source-accurate repair + deviation certificate")
         if r is not None:
             glb, stl, fnote, fixed_m, dev_cert = r
+            # -- 4a. targeted thin-wall thickening (opt-in; changes shape) ----
+            #    BEFORE the re-check, so the verdict and the upload baseline
+            #    both measure the part that ships
+            if thicken:
+                from .core import _thicken as thk
+                tr = stages.run(
+                    "thicken",
+                    lambda: thk.thicken_thin_walls(fixed_m, nozzle_mm=nozzle),
+                    label="push walls thinner than 2x nozzle outward "
+                          "(never-worse rollback)")
+                if isinstance(tr, tuple) and len(tr) == 2:
+                    fixed_m, trep = tr
+                    result["thicken"] = trep
+                    if trep.get("changed"):
+                        notes.append(
+                            f"thickened thin walls: thinnest "
+                            f"{trep.get('min_wall_before_mm')} -> "
+                            f"{trep.get('min_wall_after_mm')} mm, "
+                            f"{trep.get('vertices_moved_pct')}% of vertices "
+                            f"moved, max {trep.get('max_offset_mm')} mm "
+                            "(prep.stl includes this; fixed.stl/.glb are the "
+                            "repair alone)")
+                    elif trep.get("rolled_back"):
+                        notes.append(
+                            "thickening was tried and rolled back -- "
+                            f"{trep.get('rollback_reason')}; the part ships "
+                            "un-thickened")
             work_mesh = fixed_m
             holes_after = _boundary_loops(fixed_m)
             result["files"]["fixed_glb"] = glb
@@ -1339,10 +1435,37 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
                                           work_dir=os.path.join(out_dir,
                                                                 "after")),
                     label="verdict flip (before -> after)")
-            after_cert = pc.build_cert(after_checks) if after_checks else None
+            after_cert = (pc.build_cert(after_checks, after_fix=True, mode=mode)
+                          if after_checks else None)
+            # certificate BASELINE = the user's file, not the analysis copy:
+            # the repair-step certificate cannot see what ingress processing
+            # (seam weld, decimation) did before the fix ran
+            ub = None
+            if baseline_src is not None:
+                from .core import _upload_baseline as ubm
+                ub = stages.run(
+                    "upload-baseline",
+                    lambda: ubm.upload_baseline(
+                        baseline_src, fixed_m, frame_scale,
+                        repair_step_kept_pct=(dev_cert or {}).get(
+                            "surface_unchanged_pct")),
+                    label="certificate vs YOUR uploaded file (not the "
+                          "analysis copy)")
+            ub_line = ""
+            if isinstance(ub, dict) and ub.get("ok"):
+                ub_line = ubm.baseline_line(ub)
+                if ub.get("fragmented"):
+                    notes.append(
+                        f"UPLOAD CHECK: the delivered mesh has "
+                        f"{ub['output_pieces']} separate pieces; your file had "
+                        f"{ub['upload_pieces']} -- printworthy's processing "
+                        "split it, not your model")
+            repair_line = pc._fidelity_line(dev_cert)
             result["fix"] = {"note": fnote,
                              "deviation_certificate": dev_cert,
-                             "fidelity_line": pc._fidelity_line(dev_cert),
+                             "upload_baseline": ub,
+                             "fidelity_line": ub_line or repair_line,
+                             "repair_step_line": repair_line if ub_line else "",
                              "before_verdict": cert["verdict"],
                              "after_verdict": (after_cert or {}).get("verdict"),
                              "after_headline": (after_cert or {}).get("headline")}
@@ -1795,19 +1918,10 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
                 _sevs = [i["sev"] for i in _keep]
                 _v = ("FAIL" if "FAIL" in _sevs
                       else "WARN" if "WARN" in _sevs else "PASS")
-                _nf, _nw = _sevs.count("FAIL"), _sevs.count("WARN")
-                if _v == "PASS":
-                    _h = "Ready to print. No blocking issues found."
-                elif _v == "WARN":
-                    _h = (f"Printable, with {_nw} thing(s) to be aware of "
-                          "(supports / orientation / minor topology).")
-                else:
-                    _first = next(i for i in _keep if i["sev"] == "FAIL")
-                    _h = (f"Won't print as-is -- {_first['title'].lower()}. "
-                          f"{_nf} blocking issue(s); the free Fix resolves "
-                          "most.")
                 _order = {"FAIL": 0, "WARN": 1, "INFO": 2}
                 _keep.sort(key=lambda i: _order.get(i["sev"], 2))
+                _h = pc.cert_headline(_v, _keep,
+                                      after_fix=after_cert is not None)
                 final_cert = dict(final_cert, issues=_keep, verdict=_v,
                                   headline=_h)
                 # keep the fix's before->after line coherent with the demotion
@@ -1889,6 +2003,14 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
         notes.append("UNIT CHECK: " + uwarn)
         if base_verdict == "PASS":
             base_verdict = "WARN"
+
+    # -- UPLOAD-BASELINE nudge (can only downgrade PASS -> WARN): a delivered
+    #    mesh that our processing fragmented is never a clean PASS ---------------
+    _ub = (result.get("fix") or {}).get("upload_baseline") \
+        if isinstance(result.get("fix"), dict) else None
+    if isinstance(_ub, dict) and _ub.get("ok") and _ub.get("fragmented") \
+            and base_verdict == "PASS":
+        base_verdict = "WARN"
 
     # a FAIL-printable (or errored gate) output is NOT a success
     if base_verdict == "FAIL":

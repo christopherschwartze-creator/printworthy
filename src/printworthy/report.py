@@ -297,6 +297,23 @@ def _fix_section(result):
     if fx.get("fidelity_line"):
         lines.append(f"**{fx['fidelity_line']}**")
         lines.append("")
+    if fx.get("repair_step_line"):
+        lines.append(f"_Repair step alone (vs the analysis copy): "
+                     f"{fx['repair_step_line']}_")
+        lines.append("")
+    th = result.get("thicken") or {}
+    if th.get("changed"):
+        lines.append(
+            f"Thickened thin walls: thinnest {th.get('min_wall_before_mm')} -> "
+            f"{th.get('min_wall_after_mm')} mm (target {th.get('target_mm')} mm); "
+            f"{th.get('vertices_moved_pct')}% of vertices moved, at most "
+            f"{th.get('max_offset_mm')} mm. Not checked: "
+            f"{th.get('not_checked')}.")
+        lines.append("")
+    elif th.get("rolled_back"):
+        lines.append(f"Thickening was tried and rolled back ({th.get('rollback_reason')}); "
+                     "the part ships un-thickened.")
+        lines.append("")
     if fx.get("note"):
         lines.append(f"_{fx['note']}_")
         lines.append("")

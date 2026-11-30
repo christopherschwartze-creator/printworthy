@@ -60,6 +60,10 @@ def _add_common(p, *, full=False):
                             "supports.3mf, at the orientation that ships "
                             "(run `printworthy supports -h` for the standalone "
                             "form with tunable percentiles)")
+        p.add_argument("--thicken", action="store_true",
+                       help="after the fix, push walls thinner than 2x nozzle "
+                            "outward (changes the shape; rolled back if it "
+                            "would make things worse)")
         p.add_argument("--no-fix", action="store_true")
         p.add_argument("--no-orient", action="store_true")
         p.add_argument("--no-slicer", action="store_true",
@@ -255,7 +259,7 @@ def main(argv=None):
                        orient=not a.no_orient, fem_warp=a.fem,
                        fem_strength=a.strength, reinforce_load=a.reinforce,
                        reinforce_force_n=a.force, retopo=a.retopo,
-                       supports=a.supports,
+                       supports=a.supports, thicken=a.thicken,
                        slicer_savings=not a.no_slicer, **common)
         return _emit(res, a.json)
     except Exception as e:

@@ -286,7 +286,29 @@ def run_checks(mesh: trimesh.Trimesh, *, print_mm: float, nozzle_mm: float,
 # =================================================================================
 #  the cert — turn channels into a verdict + ranked plain-English issues + fixes
 # =================================================================================
-def build_cert(report: dict) -> dict:
+def cert_headline(verdict: str, issues: list, *, after_fix: bool = False) -> str:
+    """The one headline wording for a ranked issue list (shared with the
+    pipeline's cavity cross-check). After the automatic fix has run it must
+    never point back at 'the free Fix'."""
+    sevs = [i.get("sev") for i in issues if isinstance(i, dict)]
+    if verdict == "PASS":
+        return "Ready to print. No blocking issues found."
+    if verdict == "WARN":
+        return (f"Printable, with {sevs.count('WARN')} thing(s) to be aware of "
+                "(supports / orientation / minor topology).")
+    first = next((i for i in issues if isinstance(i, dict) and i.get("sev") == "FAIL"),
+                 {"title": "blocking issue"})
+    tail = ("remain after the automatic fix." if after_fix
+            else "the free Fix resolves most.")
+    return (f"Won't print as-is — {str(first['title']).lower()}. "
+            f"{sevs.count('FAIL')} blocking issue(s) {tail}")
+
+
+def build_cert(report: dict, *, after_fix: bool = False, mode=None) -> dict:
+    """Ranked issues + verdict + headline. `after_fix`: this is the re-check of
+    an already-fixed mesh (wording only). `mode`: 'fdm' | 'resin' | None --
+    a sealed internal cavity is blocking for resin/powder, harmless in FDM;
+    None (mode unknown) keeps the conservative blocking reading."""
     facts = report["facts"]
     ch = report["channels"]
     nozzle = report["nozzle_mm"]
@@ -330,7 +352,8 @@ def build_cert(report: dict) -> dict:
         add("FAIL", f"Thinnest wall {mw:.2f} mm < {nozzle:.2f} mm nozzle",
             "There are walls thinner than a single extrusion — they will print as gaps "
             "or snap off.",
-            f"Thicken those regions, or scale the model up ~{nozzle/max(mw,1e-3):.1f}×.")
+            "Thicken those regions (`printworthy prep --thicken` does this where it "
+            f"can), or scale the model up ~{nozzle/max(mw,1e-3):.1f}×.")
     elif isinstance(mw, (int, float)):
         good.append(f"Walls clear the nozzle (thinnest {mw:.2f} mm ≥ {nozzle:.2f} mm)")
     af = p.get("high_risk_area_frac")
@@ -354,10 +377,18 @@ def build_cert(report: dict) -> dict:
         if vents and isinstance(vents[0], dict) and vents[0].get("pos") is not None:
             pos = vents[0]["pos"]
             loc = f" near ({pos[0]:.0f}, {pos[1]:.0f}, {pos[2]:.0f}) mm"
-        add("FAIL", f"Sealed cavity traps {icc:.1f} cm³ (resin/powder)",
-            "An enclosed void will trap uncured resin or powder — a known resin-print "
-            "failure and a cleaning nightmare.",
-            f"Add a drain/vent hole{loc} (marked on the trap render).")
+        if str(mode or "").lower() == "fdm":
+            # FDM: an enclosed void prints as an air pocket (walls around it);
+            # it only traps material in resin/powder processes
+            add("INFO", f"Sealed cavity of {icc:.1f} cm³ inside the part",
+                "In FDM this prints as an enclosed air pocket — harmless, and it "
+                "uses less plastic. It would trap liquid in resin or powder printing.",
+                f"Nothing to do for FDM. For resin/powder, add a drain hole{loc}.")
+        else:
+            add("FAIL", f"Sealed cavity traps {icc:.1f} cm³ (resin/powder)",
+                "An enclosed void will trap uncured resin or powder — a known resin-print "
+                "failure and a cleaning nightmare.",
+                f"Add a drain/vent hole{loc} (marked on the trap render).")
     ext = t.get("external_cup_cm3") or 0
     if (t.get("n_external_cups") or 0) and ext > 0:
         add("WARN", f"Top surface pools {ext:.1f} cm³ of resin",
@@ -415,20 +446,10 @@ def build_cert(report: dict) -> dict:
     else:
         verdict = "PASS"
 
-    n_fail = sevs.count("FAIL")
-    n_warn = sevs.count("WARN")
-    if verdict == "PASS":
-        headline = "Ready to print. No blocking issues found."
-    elif verdict == "WARN":
-        headline = (f"Printable, with {n_warn} thing(s) to be aware of "
-                    "(supports / orientation / minor topology).")
-    else:
-        first = next(i for i in issues if i["sev"] == "FAIL")
-        headline = f"Won't print as-is — {first['title'].lower()}. " \
-                   f"{n_fail} blocking issue(s); the free Fix resolves most."
     # rank: FAIL, WARN, INFO
     order = {"FAIL": 0, "WARN": 1, "INFO": 2}
     issues.sort(key=lambda i: order[i["sev"]])
+    headline = cert_headline(verdict, issues, after_fix=after_fix)
     return {"verdict": verdict, "headline": headline, "issues": issues, "good": good}
 
 
@@ -584,7 +605,7 @@ def preflight(path: str, *, print_mm: float = DEFAULT_PRINT_MM,
         out["fixed"] = {
             "glb": glb, "stl": stl, "note": fnote,
             "before_verdict": cert["verdict"],
-            "after_cert": build_cert(after),
+            "after_cert": build_cert(after, after_fix=True),
             "after_report": after,
             # source-accurate deviation certificate: what the fix preserved.
             # The buyer reads "% surface unchanged" + "max deviation mm" +
