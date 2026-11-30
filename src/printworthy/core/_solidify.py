@@ -415,12 +415,10 @@ def solidify(
         # down with face count — that was the old reseal's coverage killer).
         src = mesh
         if len(mesh.faces) > GWN_SOURCE_FACE_CAP:
-            try:
-                src = mesh.simplify_quadric_decimation(
-                    face_count=GWN_SOURCE_FACE_CAP)
+            from ._mesh_util import decimate   # seam-weld-first guard
+            src = decimate(mesh, GWN_SOURCE_FACE_CAP)
+            if src is not mesh:
                 metrics["gwn_source_decimated_to"] = int(len(src.faces))
-            except Exception:
-                src = mesh
 
         # 1. winding number grid -> occupancy
         w, shape, origin, pitch, backend = _winding_grid(src, res)
@@ -671,7 +669,8 @@ def selftest() -> int:
         if isinstance(m, trimesh.Scene):
             m = trimesh.util.concatenate(list(m.geometry.values()))
         if len(m.faces) > 60000:
-            m = m.simplify_quadric_decimation(face_count=60000)
+            from ._mesh_util import decimate
+            m = decimate(m, 60000)
         fixed, met = solidify(m, res=96)
         print(f"[4] corpus axe.glb: wt={met['watertight']} "
               f"genus={met.get('genus')} on_surface={met.get('on_surface_pct')}% "

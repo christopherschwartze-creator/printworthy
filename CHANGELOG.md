@@ -3,6 +3,26 @@
 All notable changes to **printworthy** are recorded here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer.
 
+## Unreleased
+
+### Fixed
+- **Textured GLBs over the 60k-face ingress cap were shattered before analysis.**
+  `_mesh_util.decimate()` ran quadric decimation on the raw, seam-split mesh
+  (exporters duplicate every vertex along UV/normal seams), so each UV island was
+  simplified on its own and the shared borders pulled apart — before the
+  pipeline's seam weld ever ran. A sealed one-piece Meshy wineglass reached the
+  fixer as 384 pieces / 11,228 open edges; the fixer then sealed every shard into
+  its own shell, and back-to-back shards read as 0.00 mm walls → false FAIL.
+  `decimate()` now welds by position first (new `weld_positions()`); the two
+  direct `simplify_quadric_decimation` calls in `_solidify.py` route through it.
+  Measured on the Forge corpus (271 meshes): edges torn open by ingress
+  320,217 → 2,523; the 19 affected Meshy uploads within the size cap went
+  19 FAIL → 11 WARN / 8 FAIL (remaining FAILs are real sub-nozzle walls at the
+  60 mm default size), fixed outputs 227–1,717 pieces → 1–5 (two inputs that are
+  genuinely multi-part excepted). Meshes not decimated are unchanged.
+  Regression: `printworthy.core._mesh_util.selftest()` (100-chart seam-split
+  sphere; read 86 pieces / 1,472 open edges before the fix).
+
 ## [0.1.0a1] — unreleased (launch-ready; alpha, not yet published)
 
 > Version note: bumped off the `0.1.0.dev0` development marker to the alpha
