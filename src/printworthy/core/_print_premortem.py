@@ -223,6 +223,25 @@ def _thin_wall_channel(mesh, nozzle=0.4):
     return np.clip(risk, 0.0, 1.0), thick
 
 
+def _wedges(mesh, ids, nozzle):
+    """Of the large faces `ids` that read thin at their centre: those that are thick at most
+    other points. The centre just happens to lie in a crease (two rods that touch); a real
+    thin wall is thin all over."""
+    if not len(ids):
+        return ids
+    inter, _ = _intersector(mesh)
+    fnorm, tri = np.asarray(mesh.face_normals, float), np.asarray(mesh.triangles, float)[ids]
+    thin = np.zeros(len(ids), int)
+    for w in ((.7, .15, .15), (.15, .7, .15), (.15, .15, .7)):
+        v = -fnorm[ids]
+        o = np.einsum("c,fcx->fx", w, tri) + 1e-3 * v
+        locs, ray, hit = inter.intersects_location(o, v, multiple_hits=False)
+        d = np.linalg.norm(locs - o[ray], axis=1)
+        ok = (d > 1e-4) & (d < nozzle) & (np.einsum("ij,ij->i", fnorm[np.asarray(hit, int)], v[ray]) > 0.34)
+        thin[ray[ok]] += 1
+    return ids[thin < 2]
+
+
 # ---------------------------------------------------------------------------
 #  (c) WARP proxy channel  (HEURISTIC)
 # ---------------------------------------------------------------------------
@@ -414,6 +433,23 @@ def premortem(mesh, build_dir=None, *, nozzle=0.4, crit_deg=45.0,
         # minimum stays available as min_wall_raw_mm (debug/honesty).
         mw = None
         raw = None
+        n_specks = 0
+        if finite.any():
+            thin_f = finite & (thick < float(nozzle))
+            wedge = _wedges(mesh, np.flatnonzero(
+                thin_f & (np.asarray(mesh.area_faces, float) > float(nozzle) ** 2)), nozzle)
+            n_specks += len(wedge)
+            thin_f[wedge] = False
+            finite[wedge] = False
+            if thin_f.any():
+                adj = np.asarray(mesh.face_adjacency)
+                adj = adj[thin_f[adj].all(axis=1)]
+                lab = trimesh.graph.connected_component_labels(adj, node_count=nf)
+                patch = np.bincount(lab, weights=np.where(
+                    thin_f, np.asarray(mesh.area_faces, float), 0.0))
+                speck = thin_f & (patch[lab] < float(nozzle) ** 2)
+                n_specks += int(speck.sum())
+                finite = finite & ~speck
         if finite.any():
             areas = np.asarray(mesh.area_faces, float)[finite]
             vals = thick[finite]
@@ -429,6 +465,7 @@ def premortem(mesh, build_dir=None, *, nozzle=0.4, crit_deg=45.0,
             "n_thin_faces": int((tc > 0.05).sum()),
             "min_wall_mm": (round(mw, 3) if mw is not None else None),
             "min_wall_raw_mm": (round(raw, 3) if raw is not None else None),
+            "n_speck_faces_ignored": n_specks,
             "min_wall_support_frac": MIN_WALL_SUPPORT_FRAC,
             "thin_threshold_mm": round(2.0 * nozzle, 3),
             "frac_thin_faces": round(float((tc > 0.05).mean()), 4),

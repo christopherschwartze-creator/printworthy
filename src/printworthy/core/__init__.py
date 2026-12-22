@@ -1,15 +1,12 @@
 """printworthy.core — the vendored, validated engines.
 
 Vendored from the development monorepo (Forge) per RELEASE_MANIFEST.md:
-preflight checker+fixer, graded-infill 3MF reinforce, print/FEM stack, and the
-from-scratch permissive quad-retopo stack. Modules keep their original names
+preflight checker+fixer, graded-infill 3MF reinforce and the print/FEM stack.
+Quad retopology moved to the separate MeshSanity package on 2026-12-21. Modules keep their original names
 (`_print_fem`, `_fix_accurate`, ...) so the validated code reads unchanged;
 public callables are exposed lazily below (nothing heavy imports at package
 import time).
 
-License note: the default retopo backends (mcf2 / blossom) are permissive and
-from scratch; pyQuadriFlow is ONLY reachable via `quad_remesh(mode="pyqf")`
-with the `[retopo-pyqf]` extra installed (LGPL caveat — THIRD_PARTY_NOTICES).
 """
 
 _PUBLIC = {
@@ -37,11 +34,10 @@ _PUBLIC = {
     # watertight / hole fill / manifold
     "make_watertight": ("force_solid", "make_watertight"),
     "fill_holes_ei_bisector": ("hole_fill_ei", "fill_holes_ei_bisector"),
-    # retopo (function is quad_remesh.quad_remesh; key avoids the module name)
-    "remesh": ("quad_remesh", "quad_remesh"),
-    "remesh_quality": ("quad_remesh", "quality"),
-    "quad_genus": ("_genus", "quad_genus"),
-    "genus_repair": ("_genus", "genus_repair"),
+    # print-ready solid + pose
+    "solidify_for_print": ("print_ready", "solidify_for_print"),
+    "stand_on_bed": ("print_ready", "stand_on_bed"),
+    "stl_defects": ("print_ready", "stl_defects"),
     # shared utilities
     "decimate": ("_mesh_util", "decimate"),
     "fmt_fos": ("_mesh_util", "fmt_fos"),

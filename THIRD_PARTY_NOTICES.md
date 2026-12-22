@@ -16,6 +16,7 @@ the permissive-only guarantee auditable (see `license_guard.py`).
 | scikit-fem | BSD-3-Clause | the reduced-order hex/elasticity FEM |
 | pyamg | MIT | algebraic-multigrid preconditioner for large FEM systems |
 | manifold3d | Apache-2.0 | watertight booleans, genus/Euler |
+| shapely | BSD-3-Clause | footprint and balance on the print bed |
 | networkx | BSD-3-Clause | skeleton graph (tree extraction) |
 | pygltflib | MIT | glTF-2.0 skin export |
 | matplotlib | Matplotlib License (BSD-style, PSF-based) | heatmap / preview renders |
@@ -26,17 +27,6 @@ the permissive-only guarantee auditable (see `license_guard.py`).
 | Component | License | Status |
 |---|---|---|
 | pyfqmr | MIT | `[fast]` extra — faster quadric decimation |
-| **pyQuadriFlow** | **see caveat** | `[retopo-pyqf]` extra — **NOT enabled by default** |
-
-### pyQuadriFlow caveat (the one license landmine — read before enabling)
-The **prebuilt `pyQuadriFlow` wheel** ships a binary that **statically links LGPL Eigen
-(SimplicialCholesky)** and carries **no valid license file** (a 3-byte placeholder). Do **not**
-redistribute or depend on that wheel from an MIT package. If you want QuadriFlow-grade quad
-retopology, **rebuild it yourself from `hjwdzh/QuadriFlow` source with
-`-DBUILD_FREE_LICENSE=ON`** (which swaps in MPL-2 `SparseLU`), verify
-`strings build/quadriflow* | grep -q SimplicialCholesky` is empty, and vendor the real
-MIT + MPL-2 + Boost + Apache(pcg32) license texts. The **default** retopology path
-(`mcf2` / `blossom`, pure NumPy/SciPy/networkx) needs none of this and is fully permissive.
 
 ## Explicitly AVOIDED (copyleft / non-commercial) — and why
 

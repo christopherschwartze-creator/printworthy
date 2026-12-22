@@ -38,8 +38,6 @@ _HONESTY = {
              "heuristic label",
     "fit": "axis-aligned bbox over 6 axis permutations (triage, not packing)",
     "orientation": "geometric overhang minimisation (45-deg rule)",
-    "retopo": "from-scratch permissive quad remesh; honest quality metrics "
-              "attached (val4 %, fidelity rms)",
     "savings": "the slicer's own estimates under the chosen profile",
     "fix": "two-sided Hausdorff deviation certificate vs the source mesh",
     "deformation": "animation / rig-readiness ships separately (autorig build)",
@@ -276,11 +274,6 @@ def _numbers(result):
         v = "yes" if fit.get("fits") else \
             f"NO -- scale by {fit.get('suggested_scale')}"
         rows.append((f"Fits the bed ({result.get('profile')})", v))
-    rt = ch.get("retopo") or {}
-    if rt.get("ok"):
-        rows.append(("Quad remesh", f"{rt.get('quads')} quads, "
-                                    f"val4 {rt.get('val4_pct')}%, fidelity rms "
-                                    f"{rt.get('fidelity_rms')}"))
     if not rows:
         return []
     lines = ["## The numbers", "", "| Measurement | Value |", "|---|---|"]
@@ -301,18 +294,42 @@ def _fix_section(result):
         lines.append(f"_Repair step alone (vs the analysis copy): "
                      f"{fx['repair_step_line']}_")
         lines.append("")
-    th = result.get("thicken") or {}
-    if th.get("changed"):
-        lines.append(
-            f"Thickened thin walls: thinnest {th.get('min_wall_before_mm')} -> "
-            f"{th.get('min_wall_after_mm')} mm (target {th.get('target_mm')} mm); "
-            f"{th.get('vertices_moved_pct')}% of vertices moved, at most "
-            f"{th.get('max_offset_mm')} mm. Not checked: "
-            f"{th.get('not_checked')}.")
-        lines.append("")
-    elif th.get("rolled_back"):
-        lines.append(f"Thickening was tried and rolled back ({th.get('rollback_reason')}); "
-                     "the part ships un-thickened.")
+    pr = result.get("print_ready") or {}
+    walls, pose = pr.get("walls") or {}, pr.get("pose") or {}
+    did = []
+    ow = pr.get("open_wall")
+    if ow:
+        did.append(f"gave an open surface a wall of {ow['wall_mm']:.1f} mm "
+                   + ("on the inside" if ow["inside"] == ow["pieces"] else "around it")
+                   + f"; {ow['openings']} opening(s) stay open")
+    if (pr.get("before") or {}).get("flipped"):
+        did.append(f"turned faces that pointed the wrong way ({pr['before']['flipped']} edges)")
+    if (pr.get("pieces_in") or 1) > (pr.get("pieces_fused") or pr.get("pieces_in") or 1):
+        did.append(f"fused {pr['pieces_in']} overlapping pieces into {pr['pieces_fused']}")
+    if (pr.get("restored") or {}).get("patches"):
+        did.append(f"put back {pr['restored']['patches']} sheet(s) that had no thickness, as "
+                   f"printable walls ({pr['restored']['area_pct']}% of the surface)")
+    if pr.get("rebuilt"):
+        did.append("rebuilt the surface, because its holes could not be closed one by one "
+                   "(fine detail is softened)")
+    if walls.get("changed"):
+        did.append(f"built up walls thinner than the nozzle to about {walls.get('target_mm')} mm "
+                   f"({walls.get('thin_area_pct_before')}% of the surface; volume "
+                   f"{pr.get('volume_change_pct'):+.1f}%)")
+    loose = pr.get("loose") or {}
+    hollow = (pr.get("hollow_mm3") or 0) + (loose.get("voids_mm3") or 0)
+    if hollow >= 1:
+        did.append(f"filled sealed hollows ({hollow:.0f} mm3); the slicer's infill setting now decides "
+                   "how solid it prints")
+    if loose.get("joined"):
+        did.append(f"joined {loose['joined']} loose piece(s) to the rest with a small bridge")
+    if loose.get("dropped"):
+        did.append(f"dropped {loose['dropped']} loose crumb(s) ({loose['dropped_mm3']} mm3 in all)")
+    if pose.get("foot_cut_mm"):
+        did.append(f"shaved {pose['foot_cut_mm']} mm off the bottom for a flat foot "
+                   f"({pose.get('foot_area_mm2')} mm2)")
+    if did:
+        lines.append("To make it printable: " + "; ".join(did) + ".")
         lines.append("")
     if fx.get("note"):
         lines.append(f"_{fx['note']}_")
@@ -804,8 +821,8 @@ def _rv_thin_card(f):
                                      "size — making the model bigger will NOT "
                                      "fix a zero-thickness wall.",
                 "action_plain": "Regenerate the model with a solid/printable "
-                                "option, or ask the print shop to thicken it "
-                                "for you (a small paid job).",
+                                "option, or run `printworthy prep`: it builds "
+                                "thin walls up.",
                 "part_name": f.get("part_name"), "topic": "thin",
                 "short_plain": _RV_TOPIC_SHORT["thin"]}
     if thin >= pmin:

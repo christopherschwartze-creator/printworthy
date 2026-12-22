@@ -25,11 +25,9 @@ printworthy/
 `_print_advanced.py`, `_print_fem.py`, `fem_warp_probe.py`, `fem_orthotropic.py`,
 `fem_materials.py`, `_warp_calibrate.py`, `_fix_accurate.py`.
 
-**Retopology (`Forge/scripts/`):** `quad_remesh.py`, `_seamless.py`, `_mcf2.py`,
-`_im_extract.py`, `_field_quad.py`, `_blossom.py`, `_blossom_remesh.py`, `_quadflow.py`,
-`_quadflow_eval.py`. Optional (LGPL-flagged extra): `_pyqf_backend.py`.
+**Retopology:** moved out on 2026-12-21 to a separate package (working name MeshSanity).
 
-**Rig (`Forge/scripts/`):** `_rigready.py`, `_deform_score.py`, `_hybrid_cut.py`, `_genus.py`.
+**Rig (`Forge/scripts/`):** `_rigready.py`, `_deform_score.py`, `_hybrid_cut.py`.
 
 **Reused from the old product (vendor ONLY these files, not the packages):**
 `Forge/forge/oversized/force_solid.py`, `Forge/forge/pass3/hole_fill_ei.py`,
@@ -86,7 +84,7 @@ it via `_deform_score`.)
 ## Premium exclusions
 
 The real implementations behind three roadmap stubs in this repo — FEM warp pre-compensation,
-the bureau/B2B print-quote engine (`quote.py`), and a QuadriFlow-backed retopo-pro tier — live
+the bureau/B2B print-quote engine (`quote.py`), and stress-mapped multi-material — live
 in a **separate, proprietary package** (`meshprep_pro`, its own private git repository, not this
 one). The stubs in this public repo stay exactly as documentation of the build plan; they are
 not implemented here and this repo does not depend on `meshprep_pro`. `meshprep_pro` is not

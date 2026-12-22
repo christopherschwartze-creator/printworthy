@@ -51,19 +51,15 @@ def _add_common(p, *, full=False):
                        help="graded-infill 3MF for a load along x|y|z")
         p.add_argument("--force", type=float, default=100.0,
                        help="load (N) for --reinforce/--strength")
-        p.add_argument("--retopo", action="store_true",
-                       help="also quad-remesh the prepped part (permissive "
-                            "backend) -> prep_quads.obj")
         p.add_argument("--supports", action="store_true",
                        help="also emit a risk-driven SupportEnforcer/"
                             "SupportBlocker 3MF (PrusaSlicer schema) -> "
                             "supports.3mf, at the orientation that ships "
                             "(run `printworthy supports -h` for the standalone "
                             "form with tunable percentiles)")
-        p.add_argument("--thicken", action="store_true",
-                       help="after the fix, push walls thinner than 2x nozzle "
-                            "outward (changes the shape; rolled back if it "
-                            "would make things worse)")
+        p.add_argument("--keep-shape", action="store_true",
+                       help="seal and orient only: do not build up walls "
+                            "thinner than the nozzle, do not shave a flat foot")
         p.add_argument("--no-fix", action="store_true")
         p.add_argument("--no-orient", action="store_true")
         p.add_argument("--no-slicer", action="store_true",
@@ -258,8 +254,8 @@ def main(argv=None):
             res = prep(a.path, mode=a.mode, fix=not a.no_fix,
                        orient=not a.no_orient, fem_warp=a.fem,
                        fem_strength=a.strength, reinforce_load=a.reinforce,
-                       reinforce_force_n=a.force, retopo=a.retopo,
-                       supports=a.supports, thicken=a.thicken,
+                       reinforce_force_n=a.force,
+                       supports=a.supports, keep_shape=a.keep_shape,
                        slicer_savings=not a.no_slicer, **common)
         return _emit(res, a.json)
     except Exception as e:

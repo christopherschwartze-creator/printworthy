@@ -16,7 +16,7 @@ Discipline (house rules, carried through):
   * NEVER-RAISE: every stage degrades with a note; `prep` always returns a dict.
   * HONEST LABELS: geometric heuristics say so; the warp FEM says "uncalibrated"
     until a coupon is fitted; strength numbers are COMPARATIVE screening.
-  * COMPUTE-CAPPED: FEM max_elem <= 2500, retopo/reinforce run on <= 6000-face
+  * COMPUTE-CAPPED: FEM max_elem <= 2500, reinforce runs on <= 6000-face
     decimated proxies, single-threaded numerics (set at package import).
 
 PrepResult (dict) keys:
@@ -33,7 +33,7 @@ PrepResult (dict) keys:
 
 Presets (`preset=`): behaviour bundles for a HOSTING context, resolved via
 printworthy.profiles.get_preset. `preset="space"` is the hosted-demo bundle:
-slicer savings / reinforce / retopo off, 20k-face analysis proxy, opt-in warp
+slicer savings / reinforce off, 20k-face analysis proxy, opt-in warp
 FEM capped at 1500 elements, and a ~120 s SOFT time budget past which the
 remaining OPTIONAL stages are skipped with an honest note (the fix, the
 re-check and the verdict always run).
@@ -356,19 +356,21 @@ def _source_watertight_probe(src_path):
 # ---------------------------------------------------------------------------
 #  fast post-fix re-check (space preset)
 # ---------------------------------------------------------------------------
-def _fast_recheck(fixed_m, *, print_mm, nozzle_mm, work_dir, before_checks):
+def _fast_recheck(fixed_m, *, print_mm, nozzle_mm, work_dir, before_checks,
+                  shipped=False):
     """Space-preset re-check: topology + printability are RE-MEASURED on the
     fixed mesh; the voxel resin-trap census (the slowest channel -- it used to
     double job time) is CARRIED FORWARD from the pre-fix analysis and labelled
     as such (the faithful fixer keeps cavities, it does not carve new ones).
     Same shape as preflight_core.run_checks; feeds build_cert unchanged."""
     from .core import preflight_core as pc
-    m = pc._scaled_to_mm(fixed_m, print_mm)
+    m = fixed_m if shipped else pc._scaled_to_mm(fixed_m, print_mm)
     rep = {"facts": pc.topology_facts(m), "print_mm": print_mm,
            "nozzle_mm": nozzle_mm, "renders": {}, "channels": {}}
     try:
         from .core import _print_premortem as pm
-        pr = pm.premortem(m, nozzle=nozzle_mm)
+        pr = pm.premortem(m, build_dir=[0.0, 0.0, 1.0] if shipped else None,
+                          nozzle=nozzle_mm)
         comb = pr["summary"]["combined"]
         thin = pr["summary"].get("thin", {})
         rep["channels"]["printability"] = {
@@ -667,6 +669,7 @@ def _build_review(result, *, work_mesh, checks_before, checks_after,
                 d["upload_baseline"] = {k: ub.get(k) for k in (
                     "surface_kept_pct", "max_deviation_mm", "tol_mm",
                     "upload_pieces", "output_pieces", "fragmented",
+                    "opening_closed", "new_surface_pct",
                     "upload_watertight", "output_watertight")}
                 ukp, udv = ub.get("surface_kept_pct"), ub.get("max_deviation_mm")
                 if isinstance(ukp, (int, float)):
@@ -809,6 +812,30 @@ def _build_review(result, *, work_mesh, checks_before, checks_after,
                                  "re-run without simplification (a higher "
                                  "--max-faces / max_faces)."),
                 "part_name": "the whole model"})
+        ow = (result.get("print_ready") or {}).get("open_wall")
+        if ow:
+            warns.append({
+                "severity": "check",
+                "fact_plain": ("Your model is an open surface with no thickness, so it "
+                               f"was given a wall of {ow['wall_mm']:.1f} mm"
+                               + (", on the inside; the outside is as you drew it."
+                                  if ow["inside"] == ow["pieces"] else ".")),
+                "consequence_plain": "The opening stays open, as in a cup or a vase.",
+                "action_plain": ("If you wanted a solid block instead, close the opening "
+                                 "in the program the model came from."),
+                "part_name": "the opening"})
+        if ubr.get("opening_closed"):
+            warns.insert(0, {
+                "severity": "check",
+                "fact_plain": ("Your model had a large opening, and it is now closed: "
+                               f"{ubr.get('new_surface_pct'):.0f}% of the prepared "
+                               "surface is new."),
+                "consequence_plain": ("If it was meant to stay open (a cup, a vase, a "
+                                      "shell), it now prints as a solid block."),
+                "action_plain": ("Compare the prepared file with your model. To keep "
+                                 "the opening, give the walls a thickness in the "
+                                 "program the model came from."),
+                "part_name": "the opening"})
         fx_ = result.get("fix") if isinstance(result.get("fix"), dict) else {}
         ubf = (fx_ or {}).get("upload_baseline") or {}
         if ubf.get("kept_dropped"):
@@ -943,8 +970,8 @@ def _build_review(result, *, work_mesh, checks_before, checks_after,
 def prep(path_or_mesh, *, profile="generic_fdm", material=None, mode=None,
          preset=None,
          fix=True, orient=True, reinforce_load=None, reinforce_force_n=100.0,
-         fem_warp=False, fem_strength=False, retopo=False, supports=False,
-         trust_camera=None, thicken=False,
+         fem_warp=False, fem_strength=False, supports=False,
+         trust_camera=None, keep_shape=False,
          out_dir=None, print_mm=None, nozzle_mm=None, max_faces=None,
          assume_unit=None, check_only=False, slicer_savings=True,
          verbose=False) -> dict:
@@ -954,7 +981,7 @@ def prep(path_or_mesh, *, profile="generic_fdm", material=None, mode=None,
     profile          : printer preset name / dict (printworthy.profiles).
     preset           : hosting-context behaviour bundle (profiles.PREP_PRESETS).
                        "space" = the hosted-demo bundle: slicer savings /
-                       reinforce / retopo off, 20k-face analysis proxy, warp
+                       reinforce off, 20k-face analysis proxy, warp
                        FEM (still opt-in via fem_warp) capped at 1500
                        elements, ~120 s soft time budget (optional stages are
                        skipped with an honest note past it; the fix, the
@@ -968,8 +995,6 @@ def prep(path_or_mesh, *, profile="generic_fdm", material=None, mode=None,
     fem_warp         : opt-in inherent-strain warp FEM (uncalibrated unless a
                        coupon was fitted via `printworthy calibrate`).
     fem_strength     : opt-in orientation-strength screening (slow; 4 FEMs).
-    retopo           : opt-in quad remesh of the prepped part (permissive
-                       from-scratch backend) -> prep_quads.obj.
     supports         : opt-in risk-driven SupportEnforcer/SupportBlocker 3MF
                        (core.support_mods), built from the same premortem risk
                        field, at the orientation that ships -> supports.3mf.
@@ -999,13 +1024,10 @@ def prep(path_or_mesh, *, profile="generic_fdm", material=None, mode=None,
                        and gated; the image-upload input surface to reach it
                        is a documented residual (see trust_map.py module
                        docstring / the design's INPUT-CONTRACT note).
-    thicken          : opt-in targeted thin-wall thickening after the fix
-                       (core._thicken): walls under 2x nozzle are pushed
-                       outward along their own face normals, feathered, ONE
-                       pass from the measured thickness; rolled back if the
-                       part comes out thinner or loses watertightness. Changes
-                       the shape (reported in mm and in the upload baseline);
-                       prep.stl carries it, fixed.stl/.glb stay the repair.
+    keep_shape       : seal and orient only. By default walls thinner than the
+                       nozzle are built up (core.print_ready) and up to 1 mm is
+                       shaved off the bottom when the part needs a foot to
+                       stand on; both are reported.
     out_dir          : where the package lands (default: a fresh temp dir).
     print_mm         : longest side of the printed part, mm. Default: keep the
                        mesh's own size if it looks like mm (5-500), else 60 mm.
@@ -1028,9 +1050,9 @@ def prep(path_or_mesh, *, profile="generic_fdm", material=None, mode=None,
                      mode=mode, preset=preset, fix=fix, orient=orient,
                      reinforce_load=reinforce_load,
                      reinforce_force_n=reinforce_force_n, fem_warp=fem_warp,
-                     fem_strength=fem_strength, retopo=retopo,
+                     fem_strength=fem_strength,
                      supports=supports, trust_camera=trust_camera,
-                     thicken=thicken, out_dir=out_dir,
+                     keep_shape=keep_shape, out_dir=out_dir,
                      print_mm=print_mm, nozzle_mm=nozzle_mm,
                      max_faces=max_faces, assume_unit=assume_unit,
                      check_only=check_only,
@@ -1053,8 +1075,8 @@ def prep(path_or_mesh, *, profile="generic_fdm", material=None, mode=None,
 
 
 def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
-          reinforce_load, reinforce_force_n, fem_warp, fem_strength, retopo,
-          supports=False, trust_camera=None, thicken=False,
+          reinforce_load, reinforce_force_n, fem_warp, fem_strength,
+          supports=False, trust_camera=None, keep_shape=False,
           out_dir, print_mm, nozzle_mm, max_faces, assume_unit, check_only,
           slicer_savings, verbose):
     import numpy as np
@@ -1081,9 +1103,6 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
             reinforce_load = None
             notes.append("reinforce (graded infill) is not part of this "
                          "preset -- skipped")
-        if ps.get("retopo") is False and retopo:
-            retopo = False
-            notes.append("retopo is not part of this preset -- skipped")
         if ps.get("fem_strength") is False and fem_strength:
             fem_strength = False
             notes.append("orientation-strength FEM is not part of this "
@@ -1121,7 +1140,7 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
     nozzle = float(nozzle_mm or prof.get("nozzle_mm")
                    or prof.get("pixel_mm") or 0.4)
     if check_only:
-        fix = orient = retopo = slicer_savings = supports = False
+        fix = orient = slicer_savings = supports = False
         reinforce_load = None
 
     if out_dir is None:
@@ -1173,7 +1192,9 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
         baseline_src = src_path
         result["files"]["input"] = src_path
         try:
-            mesh, lnotes = pc.load_and_guard(src_path, decimate_faces=cap)
+            mesh, lnotes = pc.load_and_guard(
+                src_path, decimate_faces=cap,
+                max_bytes=int(ps.get("max_bytes") or pc.MAX_BYTES))
             notes.extend(lnotes)
             stages.rows.append({"stage": "load+guard", "ok": True,
                                 "seconds": None, "label": "ingress guards",
@@ -1379,62 +1400,90 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
     after_checks = None
     holes_before = _boundary_loops(mesh_mm)
     holes_after = holes_before
+    posed, pose, pose_T = None, None, None   # the part as it stands on the bed
     if fix:
+        # -- 4. an open surface (a cup drawn as one skin) gets a wall, so that
+        #    the repair does not have to close it over
+        from .core import print_ready as pry
+        open_wall = None
+        fix_in = mesh_mm
+        ow = stages.run("open-wall",
+                        lambda: pry.wall_open(mesh_mm, nozzle=nozzle,
+                                              up=pry.native_up_for(src_path)),
+                        label="open surfaces given a wall thickness")
+        if ow is not None:
+            fix_in, open_wall = ow
         r = stages.run("fix",
-                       lambda: pc.run_fixer(mesh_mm, work_dir=out_dir,
+                       lambda: pc.run_fixer(fix_in, work_dir=out_dir,
                                             print_mm=eff),
                        label="source-accurate repair + deviation certificate")
         if r is not None:
             glb, stl, fnote, fixed_m, dev_cert = r
-            # -- 4a. targeted thin-wall thickening (opt-in; changes shape) ----
-            #    BEFORE the re-check, so the verdict and the upload baseline
-            #    both measure the part that ships
-            if thicken:
-                from .core import _thicken as thk
-                tr = stages.run(
-                    "thicken",
-                    lambda: thk.thicken_thin_walls(fixed_m, nozzle_mm=nozzle),
-                    label="push walls thinner than 2x nozzle outward "
-                          "(never-worse rollback)")
-                if isinstance(tr, tuple) and len(tr) == 2:
-                    fixed_m, trep = tr
-                    result["thicken"] = trep
-                    if trep.get("changed"):
-                        notes.append(
-                            f"thickened thin walls: thinnest "
-                            f"{trep.get('min_wall_before_mm')} -> "
-                            f"{trep.get('min_wall_after_mm')} mm, "
-                            f"{trep.get('vertices_moved_pct')}% of vertices "
-                            f"moved, max {trep.get('max_offset_mm')} mm "
-                            "(prep.stl includes this; fixed.stl/.glb are the "
-                            "repair alone)")
-                    elif trep.get("rolled_back"):
-                        notes.append(
-                            "thickening was tried and rolled back -- "
-                            f"{trep.get('rollback_reason')}; the part ships "
-                            "un-thickened")
+            # -- 4a. one clean solid a slicer accepts; walls built up ---------
+            solid = None
+            sr = stages.run(
+                "solid",
+                lambda: pry.solidify_for_print(fixed_m, nozzle_mm=nozzle,
+                                               walls=not keep_shape,
+                                               source=mesh_mm),
+                label="faces turned consistently, overlapping pieces fused, "
+                      "walls under one nozzle width built up")
+            if sr is not None:
+                fixed_m, solid, srep = sr
+                srep["open_wall"] = open_wall
+                result["print_ready"] = srep
+                if solid is not None:           # fixed.* must be the sound mesh
+                    for _p in (glb, stl):
+                        if _p:
+                            fixed_m.export(_p)
+            # -- 4b. stand it on the bed --------------------------------------
+            #    BEFORE the re-check and the certificate, so both measure the
+            #    exact mesh that ships
+            shipped = fixed_m
+            if orient and solid is not None:
+                pr_ = stages.run(
+                    "orient",
+                    lambda: pry.stand_on_bed(
+                        solid, native_up=pry.native_up_for(src_path),
+                        max_cut=0.0 if keep_shape else pry.MAX_FOOT_CUT_MM),
+                    label="least overhang among the poses it can stand in "
+                          "(geometric)")
+                if pr_ is not None:
+                    solid, pose = pr_
+                    pose_T = pose.pop("transform")
+                    result.setdefault("print_ready", {})["pose"] = pose
+                    posed = pry.to_trimesh(solid)
+                    shipped = posed.copy()      # same faces, in the upload's frame
+                    shipped.apply_transform(np.linalg.inv(pose_T))
+            fixed_m = shipped
             work_mesh = fixed_m
             holes_after = _boundary_loops(fixed_m)
             result["files"]["fixed_glb"] = glb
             result["files"]["fixed_stl"] = stl
+            recheck_m = posed if posed is not None else fixed_m
             if use_fast_recheck:
                 after_checks = stages.run(
                     "re-check",
                     lambda: _fast_recheck(
-                        fixed_m, print_mm=eff, nozzle_mm=nozzle,
+                        recheck_m, print_mm=eff, nozzle_mm=nozzle,
                         work_dir=os.path.join(out_dir, "after"),
-                        before_checks=checks),
+                        before_checks=checks, shipped=posed is not None),
                     label="verdict flip (before -> after); topology + "
                           "printability re-measured, trap census carried "
                           "forward (labelled)")
             else:
                 after_checks = stages.run(
                     "re-check",
-                    lambda: pc.run_checks(fixed_m, print_mm=eff,
+                    lambda: pc.run_checks(recheck_m, print_mm=eff,
                                           nozzle_mm=nozzle,
                                           work_dir=os.path.join(out_dir,
-                                                                "after")),
+                                                                "after"),
+                                          shipped=posed is not None),
                     label="verdict flip (before -> after)")
+            if after_checks and pose:
+                after_checks["facts"].update(
+                    {k: pose[k] for k in ("stands", "foot_area_mm2", "brim",
+                                          "hanging_pieces")})
             after_cert = (pc.build_cert(after_checks, after_fix=True, mode=mode)
                           if after_checks else None)
             # certificate BASELINE = the user's file, not the analysis copy:
@@ -1447,6 +1496,7 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
                     "upload-baseline",
                     lambda: ubm.upload_baseline(
                         baseline_src, fixed_m, frame_scale,
+                        wall_mm=(open_wall or {}).get("wall_mm", 0),
                         repair_step_kept_pct=(dev_cert or {}).get(
                             "surface_unchanged_pct")),
                     label="certificate vs YOUR uploaded file (not the "
@@ -1498,40 +1548,23 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
     if trust_labels0 is not None and not _over_budget(
             "trust-carry", "trust label transfer through the fix"):
         def _trust_carry():
-            # Pure-reorder short-circuit: `_cheap_repair` (run on EVERY fix,
-            # even a mesh that needed no repair at all) merges/re-sorts faces
-            # via unique_faces/nondegenerate_faces -- the face SET is often
-            # byte-identical, only the INDEX order changes (zero geometric
-            # movement). transfer_labels(mode="auto") correctly detects that
-            # as "not index-preserving" and falls back to its conservative
-            # reseal/seam-bias path -- appropriate for a REAL reseal, but on
-            # a coarse mesh where nearly every face borders a differently
-            # labelled neighbour, that bias saturates toward all-invented
-            # even though nothing actually moved. So: try to verify an EXACT
-            # bijection first (every new-face centroid coincides with some
-            # original face to within a tiny epsilon) and, if so, use the
-            # EXACT masked-index carry (core.trust_map.transfer_labels_masked,
-            # REGIME C) instead of the approximate reseal path. Any real
-            # repair (faces added/moved/removed) fails this check and falls
-            # through to the normal conservative "auto" transfer unchanged.
-            labels = conf = None
-            carry_mode = None
-            try:
-                if len(work_mesh.faces) == len(mesh_mm.faces):
-                    _, _dist, _tid = mesh_mm.nearest.on_surface(
-                        np.asarray(work_mesh.triangles_center, float))
-                    _scale = float(np.linalg.norm(mesh_mm.extents)) + 1e-9
-                    if float(np.max(_dist)) < 1e-6 * _scale:
-                        xm = trust_mod.transfer_labels_masked(
-                            trust_labels0, np.asarray(_tid, np.int64),
-                            orig_confidence=trust_confidence0)
-                        labels, conf = xm.get("labels"), xm.get("confidence")
-                        carry_mode = ("no geometric change vs. the analysed "
-                                      "mesh (identity, or face order only) "
-                                      "-- " + str(xm.get("carry_mode")))
-            except Exception:
-                labels = conf = None            # fall through to "auto" below
-            if labels is None:
+            # Match by position. A face lying ON the analysed surface keeps the
+            # label of the face it lies on; anything off it (hole patch, wall
+            # build-up, foot) was added here and is labelled so.
+            _, _dist, _tid = mesh_mm.nearest.on_surface(
+                np.asarray(work_mesh.triangles_center, float))
+            _diag = float(np.linalg.norm(mesh_mm.extents)) + 1e-9
+            if float(np.mean(_dist > 1e-3 * _diag)) < 0.5:
+                xm = trust_mod.transfer_labels_masked(
+                    trust_labels0, np.asarray(_tid, np.int64),
+                    orig_confidence=trust_confidence0)
+                labels, conf = xm["labels"].copy(), xm["confidence"].copy()
+                added = _dist > 3e-4 * _diag
+                labels[added] = trust_mod.REPAIR_FILLED
+                conf[added] = 1.0
+                carry_mode = ("matched by position; surface added by the repair "
+                              "is marked as added")
+            else:                              # mostly new surface: conservative path
                 xf = trust_mod.transfer_labels(
                     mesh_mm, trust_labels0, work_mesh,
                     orig_confidence=trust_confidence0, mode="auto")
@@ -1572,45 +1605,36 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
         }
 
     # -- 5. orient ------------------------------------------------------------
+    # The pose was chosen in 4b; from here on work_mesh is the part as it stands
+    # on the bed (same faces, so per-face labels still line up).
     orientation_applied = False
-    orient_budget_skipped = False
-    if orient and _over_budget("orient",
-                               "support-minimising build direction"):
-        orient = False
-        orient_budget_skipped = True
-        notes.append("orientation was skipped by the time budget -- the "
-                     "downloaded file keeps the as-fixed orientation")
-    if orient:
-        from .core import _print3d as p3
-
-        def _orient():
-            base_frac = None
-            try:
-                sev, needs = p3._face_overhang(work_mesh, [0.0, 0.0, 1.0])
-                base_frac = float(np.sum(np.asarray(
-                    work_mesh.area_faces)[needs]) / (work_mesh.area + 1e-12))
-            except Exception:
-                pass
-            ori = p3.optimize_orientation(work_mesh, verbose=False)
-            m = work_mesh.copy()
-            m.apply_transform(ori["transform"])
-            m.apply_translation([0.0, 0.0, -float(m.bounds[0][2])])  # onto bed
-            return ori, m, base_frac
-
-        r = stages.run("orient", _orient,
-                       label="support-minimising build direction (geometric)")
-        if r is not None:
-            ori, oriented, base_frac = r
-            work_mesh = oriented
-            orientation_applied = not check_only
-            result["channels"]["orientation"] = {
-                "up": [round(float(x), 3) for x in ori["up"]],
-                "support_area_frac": round(float(ori["support_frac"]), 4),
-                "support_area_frac_as_loaded": (None if base_frac is None
-                                                else round(base_frac, 4)),
-                "height_mm": round(float(ori["height"]), 2),
-                "method": "geometric overhang minimisation (45 deg rule)"}
-    elif not orient_budget_skipped:
+    if posed is not None:
+        base_frac = None
+        try:
+            from .core import _print3d as p3
+            _, needs = p3._face_overhang(fixed_m, [0.0, 0.0, 1.0])
+            base_frac = float(np.sum(np.asarray(fixed_m.area_faces)[needs])
+                              / (fixed_m.area + 1e-12))
+        except Exception:
+            pass
+        work_mesh = posed
+        orientation_applied = True
+        result["channels"]["orientation"] = {
+            "up": pose["up"],
+            "support_area_frac": pose["support_area_frac"],
+            "support_area_frac_as_loaded": (None if base_frac is None
+                                            else round(base_frac, 4)),
+            "height_mm": pose["height_mm"],
+            "foot_area_mm2": pose["foot_area_mm2"],
+            "tilt_margin_deg": pose["tilt_margin_deg"],
+            "foot_cut_mm": pose["foot_cut_mm"],
+            "method": "geometric overhang minimisation (45 deg rule), among "
+                      "poses the part can stand in"}
+    elif orient and not check_only:
+        notes.append("the part was not re-oriented: "
+                     + ("it needs the fix step first" if not fix else
+                        "it could not be turned into a closed solid"))
+    else:
         stages.skip("orient", "disabled" if not check_only else "check-only")
 
     # -- the deliverable mesh ---------------------------------------------------
@@ -1694,7 +1718,7 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
     if fem_warp and warp_max_elem and not check_only and not _over_budget(
             "warp", "opt-in inherent-strain FEM"):
         def _warp_capped():
-            m = pc._scaled_to_mm(work_mesh, eff)
+            m = work_mesh.copy()         # already mm
             try:
                 from .core import _warp_calibrate as wc
                 wr = wc.calibrated_warp(m, material=material, build_dir=None,
@@ -1837,26 +1861,6 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
             notes.append("part exceeds the bed -- scale by "
                          f"{fit.get('suggested_scale')} or split it "
                          "(printworthy.split.split_for_bed)")
-
-    # -- 8. retopo (opt-in) --------------------------------------------------------
-    if retopo and not check_only and not _over_budget("retopo"):
-        def _retopo():
-            from .core import quad_remesh as qr
-            from .core._mesh_util import decimate
-            base = decimate(work_mesh.copy(), 6000)
-            V, Q = qr.quad_remesh(base, target_quads=1500)
-            if len(Q) == 0:
-                return {"ok": False, "reason": "remesh returned no quads"}
-            p = os.path.join(out_dir, "prep_quads.obj")
-            _write_quad_obj(V, Q, p)
-            qual = qr.quality(base, V, Q)
-            return {"ok": True, "quad_obj": p, **qual}
-        rt = stages.run("retopo", _retopo,
-                        label="from-scratch permissive quad remesh (aligned)")
-        if rt:
-            result["channels"]["retopo"] = rt
-            if rt.get("quad_obj"):
-                result["files"]["quad_obj"] = rt["quad_obj"]
 
     # -- 9. slicer savings -----------------------------------------------------------
     if (slicer_savings and prep_stl and not check_only
@@ -2005,11 +2009,11 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
             base_verdict = "WARN"
 
     # -- UPLOAD-BASELINE nudge (can only downgrade PASS -> WARN): a delivered
-    #    mesh that our processing fragmented is never a clean PASS ---------------
+    #    mesh that our processing fragmented, or closed over, is never a clean PASS
     _ub = (result.get("fix") or {}).get("upload_baseline") \
         if isinstance(result.get("fix"), dict) else None
-    if isinstance(_ub, dict) and _ub.get("ok") and _ub.get("fragmented") \
-            and base_verdict == "PASS":
+    if isinstance(_ub, dict) and _ub.get("ok") and base_verdict == "PASS" \
+            and (_ub.get("fragmented") or _ub.get("opening_closed")):
         base_verdict = "WARN"
 
     # a FAIL-printable (or errored gate) output is NOT a success
@@ -2041,6 +2045,15 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
                              or "This is not a printable closed solid."))
     if uwarn:
         head_bits.append(uwarn)
+    if isinstance(_ub, dict) and _ub.get("opening_closed") and base_verdict in ("PASS", "WARN"):
+        head_bits.append(f"A large opening in your model was closed ({_ub['new_surface_pct']:.0f}% "
+                         "of the surface is new); check that this is what you want.")
+        if base_headline.startswith("Ready to print"):
+            base_headline = "Otherwise ready to print."
+    _ow = (result.get("print_ready") or {}).get("open_wall")
+    if _ow and base_verdict in ("PASS", "WARN"):
+        head_bits.append(f"Your open surface was given a wall of {_ow['wall_mm']:.1f} mm; "
+                         "the opening stays open.")
     if base_headline:
         head_bits.append(base_headline)
     result["verdict"] = base_verdict

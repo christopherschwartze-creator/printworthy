@@ -128,8 +128,8 @@ PREP_PRESETS = {
         # Everything local-only or heavy is off.
         "slicer_savings": False,     # no slicer binary on the Space host
         "reinforce": False,          # graded-infill 3MF excluded from the slice
-        "retopo": False,             # excluded from the slice
         "fem_strength": False,       # 4-FEM orientation screening: too slow
+        "max_bytes": 25 * 1024 * 1024,   # upload cap on the shared host
         "max_faces": 20_000,         # analysis-proxy face cap for 2 vCPU
                                      # (the ingress DECIMATE cap is unchanged;
                                      # this only lowers prep()'s working copy)
@@ -279,7 +279,7 @@ def run_self_tests(verbose=True):
 
     # 6. prep presets: space bundle sane; unknown -> fallback note; None -> {}
     sp = get_preset("space")
-    t6 = (sp.get("slicer_savings") is False and sp.get("retopo") is False
+    t6 = (sp.get("slicer_savings") is False
           and sp.get("reinforce") is False
           and sp.get("fem_warp_max_elem", 9999) <= 1500
           and isinstance(sp.get("stage_budget_s"), (int, float)))

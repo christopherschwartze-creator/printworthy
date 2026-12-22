@@ -34,6 +34,11 @@ FRAGMENT_REL_ADDED = 0.10       # ... and relative to the upload's piece count
 KEPT_DROP_FLAG_PTS = 5.0        # vs-upload kept% this far below the repair-step %
 
 
+HIDDEN_MM = 0.7         # see upload_baseline: more than wall build-up can cover
+NEW_MM = 1.5            # output surface this far from the upload is new: a closed opening
+NEW_FLAG_PCT = 1.0      # ... and this much of it is worth a warning
+
+
 def _pieces(m) -> int:
     import trimesh
     if m is None or len(m.faces) == 0:
@@ -76,13 +81,15 @@ def is_fragmented(upload_pieces: int, output_pieces: int) -> bool:
 
 def upload_baseline(src, out, scale: float, *, n_samp: int = 20000,
                     unchanged_tol_frac: float = 0.002, kd_samples: int = 300_000,
-                    repair_step_kept_pct=None, seed: int = 0) -> dict:
+                    repair_step_kept_pct=None, wall_mm: float = 0.0, seed: int = 0) -> dict:
     """Measure the delivered mesh `out` (analysis mm frame) against the upload.
 
     src    : the uploaded file path, or the caller's original in-memory mesh.
     out    : the mesh printworthy delivers (same frame as the fixer's input).
     scale  : the factor that took the analysis copy into its mm frame
              (pipeline: print_mm / longest extent; a pure scale, no shift).
+    wall_mm: wall an open surface was given on purpose; its far side is new surface
+             too, but not a closed opening.
     """
     res = {"ok": False}
     try:
@@ -105,11 +112,29 @@ def upload_baseline(src, out, scale: float, *, n_samp: int = 20000,
         s, _ = trimesh.sample.sample_surface(up, int(n_samp), seed=seed)
         _, d2, _ = out.nearest.on_surface(np.asarray(s, dtype=np.float64))
 
+        # Surface buried deep inside the delivered solid (inner shells and
+        # overlaps that were fused away) cannot be seen or printed. Count it
+        # apart, or it reads as millimetres of damage. Deeper than HIDDEN_MM
+        # only: wall build-up also covers the old surface, by less than that,
+        # and must keep counting as a change.
+        hidden = np.zeros(len(d2), bool)
+        far = np.flatnonzero(d2 > HIDDEN_MM)
+        if len(far) and out.is_watertight:
+            hidden[far] = out.contains(np.asarray(s, dtype=np.float64)[far])
+        hidden_pct = 100.0 * float(hidden.mean())
+        d2 = d2[~hidden] if not hidden.all() else d2
+
         # drift: delivered vertices -> uploaded surface (KD approximation)
         dense, _ = trimesh.sample.sample_surface(up, int(kd_samples), seed=seed + 1)
         dense = np.vstack([np.asarray(dense), np.asarray(up.vertices)])
         d1, _ = cKDTree(dense).query(np.asarray(out.vertices, dtype=np.float64), k=1)
         spacing = float(np.sqrt(up.area / max(len(dense), 1)))
+
+        # new surface: sampled over the AREA, because a large flat lid has no
+        # vertices in its middle and the vertex drift above cannot see it
+        q, _ = trimesh.sample.sample_surface(out, int(n_samp), seed=seed + 2)
+        dq, _ = cKDTree(dense).query(np.asarray(q, dtype=np.float64), k=1)
+        new_pct = 100.0 * float((dq > max(NEW_MM, 1.3 * wall_mm, 4 * spacing)).mean())
 
         ow = weld_positions(out)
         up_pcs, out_pcs = _pieces(up), _pieces(ow)
@@ -125,6 +150,9 @@ def upload_baseline(src, out, scale: float, *, n_samp: int = 20000,
             upload_open_edges=_open_edges(up),
             area_ratio=round(float(ow.area / up.area), 4) if up.area > 0 else None,
             surface_kept_pct=round(kept, 2),
+            hidden_inside_pct=round(hidden_pct, 2),
+            new_surface_pct=round(new_pct, 2),
+            opening_closed=bool(new_pct >= NEW_FLAG_PCT),
             max_deviation_mm=round(float(d2.max()), 4),
             p99_deviation_mm=round(float(np.percentile(d2, 99)), 4),
             drift_max_mm_approx=round(float(d1.max()), 4),
@@ -153,6 +181,12 @@ def baseline_line(ub: dict) -> str:
         if ub.get("fragmented"):
             line += (f" -- but the result is in {ub['output_pieces']} separate "
                      f"pieces where your file had {ub['upload_pieces']}")
+        if (ub.get("hidden_inside_pct") or 0) >= 0.5:
+            line += (f" ({ub['hidden_inside_pct']:.0f}% of the uploaded surface was "
+                     "hidden inside the model and is now solid)")
+        if ub.get("opening_closed"):
+            line += (f". {ub['new_surface_pct']:.0f}% of the result is new surface that "
+                     "closes a large opening")
         return line + "."
     except Exception:
         return ""
@@ -214,6 +248,18 @@ def selftest(verbose: bool = True) -> bool:
         f"{ub.get('max_deviation_mm')} mm")
     ok &= bool(ub.get("ok") and 40.0 <= ub["surface_kept_pct"] <= 60.0
                and ub["max_deviation_mm"] > 10.0)
+
+    # [4] a lid over an open cup: every uploaded point is kept, the lid is new
+    cup = s.submesh([np.flatnonzero(s.triangles_center[:, 2] < 0)], append=True)
+    rim = cup.outline().discrete[0][:-1]
+    lid = trimesh.Trimesh(np.vstack([rim, rim.mean(0)]),
+                          [[i, (i + 1) % len(rim), len(rim)] for i in range(len(rim))], process=False)
+    ub = upload_baseline(cup, trimesh.util.concatenate([cup, lid]), 1.0, n_samp=5000, kd_samples=50000)
+    same = upload_baseline(cup, cup.copy(), 1.0, n_samp=5000, kd_samples=50000)
+    say(f"[4] lid on a cup: kept {ub.get('surface_kept_pct')}%, new {ub.get('new_surface_pct')}% "
+        f"(without lid {same.get('new_surface_pct')}%)")
+    ok &= bool(ub.get("ok") and ub["surface_kept_pct"] >= 99.9 and ub["opening_closed"]
+               and 20 < ub["new_surface_pct"] < 35 and not same["opening_closed"])
 
     say("UPLOAD_BASELINE_SELFTEST", "PASS" if ok else "FAIL")
     return ok

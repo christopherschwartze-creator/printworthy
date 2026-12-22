@@ -18,16 +18,39 @@ All notable changes to **printworthy** are recorded here. Format loosely follows
   fragmented output can never be a PASS. Corpus: 69/69 measured; vs-upload max
   deviation averages 0.157 mm (repair step alone claimed 0.012 mm); flags 4
   Hunyuan meshes that decimation still splits (crane 28 → 293 pieces).
-- **`--thicken` / `prep(thicken=True)`: targeted thin-wall thickening**
-  (`core/_thicken.py`, opt-in, changes the shape). Walls under 2× nozzle are
-  pushed outward along their own face normals by half the shortfall each side,
-  feathered, in ONE pass from the measured thickness; rolled back if the part
-  comes out thinner or loses watertightness. On the 27 corpus meshes that FAIL:
-  24 → 12 FAIL (12 become printable; 8 roll back unchanged, mainly models that
-  are paper-thin everywhere; max offset ≤ 0.40 mm). Not checked: new
-  self-intersections between a thickened feature and a neighbour.
+- **The output is now one clean solid that stands on the bed** (`core/print_ready.py`).
+  "Watertight" used to mean every edge has two faces; it did not notice faces that
+  point the wrong way, and a third of the "watertight" files had some. Now, on by
+  default: the closed surface is kept as it is (`close_shells`: loose flaps cut off,
+  pinholes capped; a rebuild from voxels is now only the fallback), faces are turned
+  consistently, overlapping pieces are fused, sealed hollows are filled, open sheets
+  come back as printable walls, walls thinner than the nozzle are built up, loose
+  pieces are bridged or dropped, and the part gets a pose it can stand in with a
+  flat foot (at most 1 mm is shaved off the bottom). Every change is listed in the
+  report. `--keep-shape` / `prep(keep_shape=True)` turns off wall build-up and shaving.
+- **Open surfaces stay open** (`print_ready.wall_open`). A cup, vase or lampshade drawn as
+  one skin used to be closed over and printed as a block. It now gets a wall (1.2 mm, or
+  three nozzle widths if that is more) on the inside; the outside stays exactly as drawn.
+  A sheet that encloses nothing, such as a leaf, grows evenly on both sides. If the only
+  opening is underneath, it is a missing base and is still closed, with a warning. So is a
+  missing face with a hole in it, such as the end of a thick pipe.
+- **Fewer false "wall too thin" refusals**: a large face whose centre happens to lie in a crease
+  no longer counts as a thin wall; it has to be thin at most of the points measured.
+- **`tests/print_grade.py`**: an independent grader. It does not import printworthy;
+  it asks PrusaSlicer and its own geometry checks whether a file is good to print.
+- After-fix verdicts "Not a clean solid", "separate piece(s) hang in the air" and
+  "Does not stand on its own", measured on the exact file that ships.
+
+### Removed
+- **Quad retopology** (`--retopo`, `core.quad_remesh` and its helpers, the
+  `retopo-pyqf` extra): moved to a separate package. Fewer triangles do not make a
+  print better; plain simplification keeps the shape closer.
+- `--thicken` / `core/_thicken.py` (never released): replaced by the default wall build-up.
 
 ### Changed
+- Local upload cap raised from 25 MB to 250 MB (the hosted demo keeps 25 MB).
+- Upload surface that ends up hidden inside the solid is counted apart in the
+  certificate (`hidden_inside_pct`), not as damage.
 - A sealed internal cavity is **INFO in FDM mode** (prints as an air pocket),
   still blocking for resin/powder or unknown mode (`build_cert(mode=...)`).
 - After the automatic fix the headline says the issues "remain after the

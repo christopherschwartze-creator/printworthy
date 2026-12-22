@@ -6,7 +6,7 @@ One drop-zone for a complete novice: drop a mesh -> plain-words verdict badge
 (~1 min, estimate, uncalibrated).
 
 Deliberately EXCLUDED from this UI (the code paths stay in the package, use
-the CLI / API for them): reinforce / graded-infill 3MF, quad retopo, slicer
+the CLI / API for them): reinforce / graded-infill 3MF, slicer
 savings, resin mode, autorig.
 
 Gradio is an optional extra (``pip install gradio``, or the ``[app]`` extra

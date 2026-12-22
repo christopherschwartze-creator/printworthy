@@ -1,22 +1,13 @@
-"""3D-printing optimization on top of the field-aligned quad remesher.
-
-For printing, "good" is not high val4 -- it is: WATERTIGHT + MANIFOLD (the remesher
-guarantees this), SURFACE-ACCURATE (it does, <0.006), SUPPORT-MINIMAL (build
-orientation), and FEATURE-PRINTABLE (no sub-nozzle-width walls). This module adds
-the printing-specific optimizations:
+"""3D-printing geometry helpers: overhang, orientation, hollowing, estimates.
 
   optimize_orientation : the build orientation that MINIMIZES support material
-                         (overhang area x drop height) -- the #1 print optimization.
+                         (overhang area x drop height). It ignores the bed; the
+                         shipped pose comes from print_ready.stand_on_bed.
   overhang_analysis    : per-face overhang severity at a given orientation.
   printability_report  : watertight / manifold / bbox / min wall thickness / support%.
-  curved_layers        : EI/field connection -- the cross-field's quad rows that run
-                         ~perpendicular to the build axis are candidate NON-PLANAR
-                         (curved-layer) toolpaths: stronger, smoother prints than flat
-                         slicing, and the field-aligned remesh provides them directly.
 
 Permissive: numpy / scipy / trimesh. NO GPL.
 """
-import os
 import numpy as np
 import trimesh
 
@@ -213,31 +204,6 @@ def printability_report(mesh, nozzle=0.4, oriented_up=None, crit_deg=45.0):
 # ---------------------------------------------------------------------------
 #  EI/field connection: curved-layer (non-planar) toolpaths
 # ---------------------------------------------------------------------------
-def curved_layer_rows(V, Q, up):
-    """The field-aligned quad ROWS that run ~perpendicular to the build axis `up`
-    are candidate NON-PLANAR print layers (curved slicing -> stronger, smoother
-    than flat layers, and follows the surface). Returns the quad edges grouped as
-    'layer' (perp to up) vs 'riser' (along up), for visualization / toolpath export.
-    This is exactly what the field-aligned remesh provides for free."""
-    up = np.asarray(up, float); up /= np.linalg.norm(up) + 1e-12
-    V = np.asarray(V)
-    layer, riser = [], []
-    seen = set()
-    for q in Q:
-        qq = [int(x) for x in q]
-        for a, b in zip(qq, qq[1:] + qq[:1]):
-            if a == b:
-                continue
-            e = (a, b) if a < b else (b, a)
-            if e in seen:
-                continue
-            seen.add(e)
-            ev = V[b] - V[a]; n = np.linalg.norm(ev)
-            if n < 1e-9:
-                continue
-            (riser if abs((ev / n) @ up) > 0.5 else layer).append(e)
-    return {"layer_edges": layer, "riser_edges": riser,
-            "n_layer": len(layer), "n_riser": len(riser)}
 
 
 # ---------------------------------------------------------------------------
@@ -292,75 +258,6 @@ def hollow_shell(body, wall_mm=2.0, pitch_mm=None, drain_dir=None, drain_diam_mm
 # ---------------------------------------------------------------------------
 #  full print-optimized pipeline
 # ---------------------------------------------------------------------------
-def quads_to_trimesh(V, Q):
-    """Triangulate a quad mesh into a WATERTIGHT trimesh (merge shared vertices so
-    watertightness is preserved; consistent per-quad diagonal)."""
-    tris = []
-    for q in Q:
-        u = list(dict.fromkeys(int(x) for x in q))
-        if len(u) >= 3:
-            tris.append([u[0], u[1], u[2]])
-        if len(u) == 4:
-            tris.append([u[0], u[2], u[3]])
-    body = trimesh.Trimesh(np.asarray(V), np.array(tris), process=True)  # merges verts
-    try:
-        body.merge_vertices()
-        body.update_faces(body.nondegenerate_faces())   # drop zero-area tris
-        body.update_faces(body.unique_faces())          # drop duplicate/coincident tris
-        body.remove_unreferenced_vertices()
-        trimesh.repair.fix_normals(body)
-        if not body.is_watertight:
-            trimesh.repair.fill_holes(body)
-            trimesh.repair.fix_normals(body)
-    except Exception:
-        pass
-    return body
-
-
-def print_optimize(mesh, target_quads=1500, mode="aligned", nozzle=0.4,
-                   print_size_mm=60.0, crit_deg=45.0, verbose=False):
-    """Quad-remesh -> scale to a print size -> orientation-optimize -> printability
-    report. `print_size_mm` = longest bbox dim of the printed part (so wall/feature
-    checks are in real mm vs the nozzle). Returns (V, Q, body, report, orientation)."""
-    from . import quad_remesh as qr
-    V, Q = qr.quad_remesh(mesh, target_quads=target_quads, mode=mode, verbose=verbose)
-    remesh_body = quads_to_trimesh(V, Q)
-    in_euler = int(mesh.euler_number)
-    remesh_euler = int(remesh_body.euler_number)
-    # PRINTABILITY GATE: spurious handles (genus defect) = phantom tunnels =
-    # unprintable. The mcf2 extraction can inject them despite being "watertight
-    # manifold" (a defect the printing lens exposes that val4 checks miss). If the
-    # remesh genus != input genus, print the GENUS-CORRECT cleaned input instead;
-    # the field-aligned remesh still provides the curved-layer toolpaths.
-    genus_ok = (remesh_euler == in_euler)
-    if genus_ok and remesh_body.is_watertight:
-        body = remesh_body
-    else:
-        body = mesh.copy()
-        try:
-            body.process(); body.merge_vertices()
-            trimesh.repair.fix_normals(body)
-            if not body.is_watertight:
-                trimesh.repair.fill_holes(body); trimesh.repair.fix_normals(body)
-        except Exception:
-            pass
-    # scale so the longest dimension = print_size_mm (units now mm)
-    s = print_size_mm / (float(body.bounding_box.extents.max()) + 1e-12)
-    body.apply_scale(s); Vs = np.asarray(V) * s
-    ori = optimize_orientation(body, crit_deg=crit_deg, verbose=verbose)
-    rep = printability_report(body, nozzle=nozzle, oriented_up=ori["up"], crit_deg=crit_deg)
-    rep["support_frac_optimized"] = ori["support_frac"]
-    # naive baseline (build along +Z) for comparison
-    rep["support_frac_z_up"] = round(
-        float(np.sum(body.area_faces[_face_overhang(body, [0, 0, 1], crit_deg)[1]]) / body.area), 3)
-    rep["input_genus"] = (2 - in_euler) // 2
-    rep["remesh_genus"] = (2 - remesh_euler) // 2
-    rep["remesh_genus_ok"] = bool(genus_ok and remesh_body.is_watertight)
-    rep["print_body"] = "remesh" if rep["remesh_genus_ok"] else "genus-corrected input (remesh had phantom handles)"
-    rep["orientation_height_mm"] = round(ori.get("height", 0.0), 1)
-    rep["print_estimate"] = print_estimate(body, ori["up"])
-    rep["curved_layers"] = curved_layer_rows(Vs, Q, ori["up"])
-    return Vs, Q, body, rep, ori
 
 
 def _lay_flat(body, up):
@@ -371,54 +268,3 @@ def _lay_flat(body, up):
     return b
 
 
-def curved_layer_paths(V, Q, up, n_layers=40):
-    """Extract NON-PLANAR (curved) print layers from the field-aligned quad rows:
-    bin by height (vertex.up), and within each band collect the 'layer' edges (the
-    field rows perpendicular to the build axis) as 3D toolpath segments that FOLLOW
-    THE SURFACE rather than a flat plane. Returns list of (height, segments)."""
-    cl = curved_layer_rows(V, Q, up)
-    V = np.asarray(V); up = np.asarray(up, float); up /= np.linalg.norm(up) + 1e-12
-    h = V @ up
-    lo, hi = float(h.min()), float(h.max())
-    edges = cl["layer_edges"]
-    bins = np.linspace(lo, hi, n_layers + 1)
-    out = []
-    for li in range(n_layers):
-        segs = [(int(a), int(b)) for (a, b) in edges
-                if bins[li] <= 0.5 * (h[a] + h[b]) < bins[li + 1]]
-        if segs:
-            out.append((0.5 * (bins[li] + bins[li + 1]), segs))
-    return out
-
-
-def export_print_ready(body, ori, V, Q, outdir, name="part", wall_mm=2.0):
-    """Write a print-ready bundle: oriented solid STL, oriented hollow-shell STL,
-    curved-layer toolpaths (OBJ polylines), and a JSON report."""
-    import json
-    os.makedirs(outdir, exist_ok=True)
-    up = ori["up"]
-    solid = _lay_flat(body, up)
-    solid.export(os.path.join(outdir, f"{name}_oriented.stl"))
-    files = [f"{name}_oriented.stl"]
-    shell, sinfo = hollow_shell(body, wall_mm=wall_mm, drain_dir=-np.asarray(up),
-                                drain_diam_mm=3.0)
-    if sinfo.get("ok"):
-        _lay_flat(shell, up).export(os.path.join(outdir, f"{name}_hollow.stl"))
-        files.append(f"{name}_hollow.stl")
-    # curved-layer toolpaths -> OBJ polylines (laid flat)
-    R = trimesh.geometry.align_vectors(np.asarray(up, float), [0, 0, 1.0])
-    Vf = trimesh.transform_points(np.asarray(V), R)
-    Vf[:, 2] -= Vf[:, 2].min()
-    layers = curved_layer_paths(V, Q, up)
-    with open(os.path.join(outdir, f"{name}_curved_layers.obj"), "w", encoding="utf-8") as f:
-        for p in Vf:
-            f.write(f"v {p[0]:.4f} {p[1]:.4f} {p[2]:.4f}\n")
-        for _, segs in layers:
-            for a, b in segs:
-                f.write(f"l {a+1} {b+1}\n")
-    files.append(f"{name}_curved_layers.obj")
-    rep = {"oriented_up": [round(float(x), 4) for x in up],
-           "files": files, "hollow": sinfo, "n_curved_layers": len(layers)}
-    with open(os.path.join(outdir, f"{name}_report.json"), "w", encoding="utf-8") as f:
-        json.dump(rep, f, indent=2)
-    return rep

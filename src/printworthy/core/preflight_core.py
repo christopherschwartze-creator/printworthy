@@ -27,7 +27,7 @@ import trimesh
 from ._mesh_util import fmt_fos as _ffos
 
 # --- ingress guards (the only non-negotiables once strangers can upload) ----------
-MAX_BYTES = 25 * 1024 * 1024        # reject uploads over 25 MB
+MAX_BYTES = 250 * 1024 * 1024       # local cap; the hosted preset sets 25 MB
 HARD_MAX_FACES = 3_000_000          # reject absurd meshes outright
 DECIMATE_FACES = 60_000             # decimate anything above this (speed/OOM)
 ACCEPTED_EXT = {".glb", ".gltf", ".obj", ".stl", ".ply", ".off", ".3mf"}
@@ -118,6 +118,11 @@ def topology_facts(mesh: trimesh.Trimesh) -> dict:
         "bbox_mm": [round(float(x), 2) for x in (mesh.bounds[1] - mesh.bounds[0])],
     }
     try:
+        from .print_ready import stl_defects
+        out["edge_defects"] = stl_defects(mesh.vertices, mesh.faces)
+    except Exception:
+        out["edge_defects"] = None
+    try:
         euler = int(mesh.euler_number)
         out["euler"] = euler
         out["genus"] = (2 - euler) // 2 if wt else None
@@ -137,9 +142,12 @@ def topology_facts(mesh: trimesh.Trimesh) -> dict:
 def run_checks(mesh: trimesh.Trimesh, *, print_mm: float, nozzle_mm: float,
                work_dir: str, check_animation: bool = False,
                check_fem: bool = False, material: str = "PLA",
-               check_strength: bool = False, load_case: dict | None = None) -> dict:
+               check_strength: bool = False, load_case: dict | None = None,
+               shipped: bool = False) -> dict:
+    """`shipped`: this IS the deliverable, already in mm and standing on the bed
+    along +Z, so measure it exactly as it is (no rescale, no other pose)."""
     os.makedirs(work_dir, exist_ok=True)
-    m = _scaled_to_mm(mesh, print_mm)
+    m = mesh if shipped else _scaled_to_mm(mesh, print_mm)
     report: dict = {"facts": topology_facts(m), "print_mm": print_mm,
                     "nozzle_mm": nozzle_mm, "renders": {}, "channels": {}}
 
@@ -147,7 +155,8 @@ def run_checks(mesh: trimesh.Trimesh, *, print_mm: float, nozzle_mm: float,
     build_dir = None
     try:
         from . import _print_premortem as pm
-        pr = pm.premortem(m, nozzle=nozzle_mm)
+        pr = pm.premortem(m, build_dir=[0.0, 0.0, 1.0] if shipped else None,
+                          nozzle=nozzle_mm)
         comb = pr["summary"]["combined"]
         thin = pr["summary"].get("thin", {})
         report["channels"]["printability"] = {
@@ -161,7 +170,8 @@ def run_checks(mesh: trimesh.Trimesh, *, print_mm: float, nozzle_mm: float,
         png = os.path.join(work_dir, "premortem.png")
         try:
             pm.render_premortem(m, png, build_dir=build_dir, result=pr,
-                                title="Printability risk (oriented to minimise supports)",
+                                title=("Printability risk (as it stands on the bed)" if shipped
+                                       else "Printability risk (oriented to minimise supports)"),
                                 nozzle=nozzle_mm)
             report["renders"]["printability"] = png
         except Exception:
@@ -340,7 +350,27 @@ def build_cert(report: dict, *, after_fix: bool = False, mode=None) -> dict:
             "The shell count does not add up to a simple solid — typical of a model "
             "made of many separate or interpenetrating pieces.",
             "Inspect the render; if the model looks whole, this is usually harmless.")
-    if facts["watertight"] and not facts["winding_consistent"]:
+    _ed = facts.get("edge_defects") or {}
+    if after_fix and facts["watertight"] and _ed.get("sealed") is False:
+        add("FAIL", "Not a clean solid",
+            f"{_ed.get('flipped', 0)} edges join faces that point opposite ways and "
+            f"{_ed.get('touching', 0)} edges are shared by more than two faces; a slicer "
+            "may drop or fill parts of it.",
+            "The automatic repair could not resolve this; repair the model at its source.")
+    if facts.get("hanging_pieces"):
+        add("FAIL", f"{facts['hanging_pieces']} separate piece(s) hang in the air",
+            "They touch neither the bed nor the rest of the model, so they come off "
+            "with the supports.",
+            "Print each piece on its own, or move them together at the source.")
+    if facts.get("stands") is False:
+        add("WARN", "Does not stand on its own",
+            f"Only {facts.get('foot_area_mm2', 0)} mm² touches the bed, or the weight sits "
+            "outside it.", "Print with supports and a raft.")
+    elif facts.get("brim"):
+        add("INFO", f"Small footprint ({facts.get('foot_area_mm2', 0)} mm² on the bed)",
+            "It stands, but a small first layer can come loose during a long print.",
+            "Turn on a brim (5 mm is plenty).")
+    if facts["watertight"] and not facts["winding_consistent"] and not after_fix:
         add("WARN", "Inconsistent face winding",
             "Some faces point inward — normals are not coherent.",
             "The free Fix re-orients all faces outward.")
@@ -352,8 +382,9 @@ def build_cert(report: dict, *, after_fix: bool = False, mode=None) -> dict:
         add("FAIL", f"Thinnest wall {mw:.2f} mm < {nozzle:.2f} mm nozzle",
             "There are walls thinner than a single extrusion — they will print as gaps "
             "or snap off.",
-            "Thicken those regions (`printworthy prep --thicken` does this where it "
-            f"can), or scale the model up ~{nozzle/max(mw,1e-3):.1f}×.")
+            ("The automatic build-up could not reach them all; scale the model up "
+             if after_fix else "`printworthy prep` builds thin walls up; or scale the model up ")
+            + f"~{nozzle/max(mw,1e-3):.1f}×.")
     elif isinstance(mw, (int, float)):
         good.append(f"Walls clear the nozzle (thinnest {mw:.2f} mm ≥ {nozzle:.2f} mm)")
     af = p.get("high_risk_area_frac")
@@ -361,9 +392,11 @@ def build_cert(report: dict, *, after_fix: bool = False, mode=None) -> dict:
         add("WARN", f"{af*100:.0f}% of the surface is overhang/support-risk",
             "Steep overhangs past the ~45° self-support angle need support material and "
             "will be scarred where supports touch.",
-            "Analysed at the support-minimising orientation (`prep` applies it; `check` "
-            "only reports it) — the heatmap shows the remaining support zones "
-            "(red = supports + scarring).")
+            ("Turn on supports. The heatmap shows where they will touch (red = supports + "
+             "scarring)." if after_fix else
+             "Analysed at the support-minimising orientation. `prep` picks a pose that also "
+             "stands on the bed; the heatmap shows the support zones (red = supports + "
+             "scarring)."))
     elif isinstance(af, (int, float)):
         good.append("Few overhangs — minimal supports needed")
 
@@ -498,6 +531,7 @@ def run_fixer(mesh: trimesh.Trimesh, *, work_dir: str, print_mm: float):
             "rolled_back": rep.get("rolled_back"),
             "color_carry": rep.get("color_carry"),
             "stages": rep.get("stages"),
+            "shells": rep.get("shells"),
         }
         # plain-English provenance for the note line
         if rep.get("rolled_back"):
@@ -507,13 +541,19 @@ def run_fixer(mesh: trimesh.Trimesh, *, work_dir: str, print_mm: float):
             unchg = rep.get("surface_unchanged_pct")
             dev = rep.get("max_deviation_mm")
             gout = rep.get("genus_out")
-            note.append("source-accurate fix: curvature-continuous hole fill, "
-                        "detail preserved")
+            sh = rep.get("shells") or {}
+            if "close_shells" in (rep.get("stages") or []):
+                note.append("your surface was kept as it is: "
+                            f"{sh.get('flaps', 0)} loose flap(s) cut off, "
+                            f"{sh.get('capped', 0)} pinhole(s) capped")
+            else:
+                note.append("source-accurate fix: curvature-continuous hole fill, "
+                            "detail preserved")
             if isinstance(unchg, (int, float)):
                 note.append(f"{unchg:.0f}% of the surface kept verbatim")
             if isinstance(dev, (int, float)) and dev != float("inf"):
                 note.append(f"max surface deviation {dev:.3f} mm")
-            if gout is not None:
+            if gout is not None and gout == rep.get("genus_in"):
                 note.append(f"topology preserved (genus {gout})")
             if rep.get("used_voxel_seal"):
                 note.append("a real non-manifold junction needed a voxel bridge "

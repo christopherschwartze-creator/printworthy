@@ -122,6 +122,7 @@ from ._types import RepairAction
 # FIDELITY_SKIP_MARGIN points), we DO NOT ship the solidified blob; we keep the
 # pre-solidify mesh (which may remain non-watertight — the honest, correct
 # trade for a garbage-topology input). OUTCOME-based; no input is special-cased.
+SHELL_AREA_MIN = 0.99    # closed pieces must carry this share of the surface to skip the rebuild
 FIDELITY_FLOOR = 85.0          # percent surface unchanged the solidify must keep
 FIDELITY_SKIP_MARGIN = 10.0    # pre-solidify must beat the candidate by >= this
 
@@ -731,9 +732,25 @@ def accurate_fix(
         report["input_watertight"] = in_wt
         report["genus_in"] = _genus(original)
 
+        # ── stage 0: the surface is closed apart from loose flaps and pinholes ─
+        #    Most AI meshes are (2026-12-21). Keep it as it is; the stages below
+        #    tore such meshes open at the flaps and then rebuilt them from voxels.
+        shells = None
+        if not in_wt and print_mm:            # needs millimetres
+            from .print_ready import close_shells, pull_apart, to_trimesh
+            solid, srep = close_shells(original)
+            report["shells"] = srep
+            if solid is not None and srep["area_share"] >= SHELL_AREA_MIN:
+                shells = to_trimesh(pull_apart(solid))
+                actions.append(RepairAction(action="close_shells", tool="print_ready", metrics=srep))
+                report["stages"].append("close_shells")
+
         # ── stage 1: localized cheap repair ──────────────────────────────────
-        m = _cheap_repair(original, actions)
-        report["stages"].append("cheap_repair")
+        if shells is not None:
+            m = shells
+        else:
+            m = _cheap_repair(original, actions)
+            report["stages"].append("cheap_repair")
 
         # ── stage 1b: manifold-safe trivial 3-loop closer ─────────────────────
         if not bool(getattr(m, "is_watertight", False)):
@@ -761,9 +778,10 @@ def accurate_fix(
             if n_tri2:
                 report["stages"].append("tri_close_moprun")
 
-        # manifold cleanup on the faithful intermediate
-        m, man_action = _manifold_guarantee(m)
-        actions.append(man_action)
+        # manifold cleanup on the faithful intermediate (stage 0 is past that)
+        if shells is None:
+            m, man_action = _manifold_guarantee(m)
+            actions.append(man_action)
         faithful_intermediate = m
         inter_wt = bool(getattr(m, "is_watertight", False))
         report["intermediate_watertight"] = inter_wt

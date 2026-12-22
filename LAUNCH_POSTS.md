@@ -7,6 +7,9 @@
 > `printworthy/FOOLPROOF_REPORT.md`, `printworthy/SPACE_REVIEW_REPORT.md`) with its honesty label intact.
 > Do not round up, do not strip a label, do not add a benchmark win we did not measure. Replace every
 > `[LINK-TBD]` before posting.
+>
+> **Out of date since 2026-12-21, do not post as is.** Retopology moved to a separate product, so the
+> remesher claims below no longer apply here, and the repair numbers predate the rewrite in `CHANGELOG.md`.
 
 ---
 
