@@ -669,7 +669,8 @@ def solidify_for_print(mesh, nozzle_mm=0.4, walls=True, source=None):
     """Repaired mesh (mm) -> (trimesh, manifold, report). `report['ok']` is True
     only when the result passes `stl_defects`. Returns (mesh, None, report) with
     the input untouched when the surface is not closed. `source` is the mesh
-    before repair, in the same frame: what the repair dropped is taken from it."""
+    before repair, in the same frame: what the repair dropped is taken from it.
+    `report['drawn']` is the solid with its walls as they were."""
     import manifold3d as M
     rep = dict(ok=False, before=stl_defects(mesh.vertices, mesh.faces), notes=[])
     solid = to_manifold(mesh)
@@ -697,8 +698,10 @@ def solidify_for_print(mesh, nozzle_mm=0.4, walls=True, source=None):
         rep["pieces_fused"] = len(solid.decompose())
     if source is not None:
         solid, rep["restored"] = restore_lost(solid, source, nozzle_mm)
+    drawn = solid
     if walls:
         solid, rep["walls"] = build_up_walls(solid, nozzle_mm)
+    rep["drawn"] = drawn                               # before walls were built up
     solid, rep["loose"] = join_loose(solid, nozzle_mm)
     solid = fill_voids(pull_apart(solid))[0]
     out = to_trimesh(solid)
@@ -760,25 +763,40 @@ def _footing(solid, z, com):
     return area, float(np.degrees(np.arctan2(d, max(com[2] - z, 1e-6))))
 
 
+def footing_facts(solid, crit_deg=45.0, inside=True):
+    """How a part that stands on z = 0 stands there: the same facts as in stand_on_bed's report.
+    `inside=False` leaves the overhang alone (a cavity's ceiling is not the outside's)."""
+    m = to_trimesh(solid)
+    h = float(m.bounds[1][2])
+    foot, tilt = _footing(solid, 0.05, np.asarray(m.center_mass))
+    down = (np.asarray(m.face_normals)[:, 2] < -np.cos(np.radians(crit_deg))) & (np.asarray(m.triangles_center)[:, 2] > 0.3)
+    r = dict(height_mm=round(h, 2), foot_area_mm2=round(foot, 1), tilt_margin_deg=round(tilt, 1), hanging_pieces=hanging_pieces(solid),
+             stands=bool(tilt > 0 and foot >= MIN_FOOT_MM2), brim=bool(foot < 2.5 * max(40.0, 0.015 * h * h)))
+    if inside:
+        r["support_area_frac"] = round(float(np.asarray(m.area_faces)[down].sum() / max(m.area, 1e-12)), 4)
+    return r
+
+
 def native_up_for(path):
     """The upright a file format implies: glTF and OBJ are Y-up, print formats Z-up."""
     ext = str(path or "").lower().rsplit(".", 1)[-1]
     return [0.0, 1.0, 0.0] if ext in ("glb", "gltf", "obj") else [0.0, 0.0, 1.0]
 
 
-def stand_on_bed(solid, native_up=None, extra_ups=(), crit_deg=45.0, max_cut=MAX_FOOT_CUT_MM):
+def stand_on_bed(solid, native_up=None, extra_ups=(), crit_deg=45.0, max_cut=MAX_FOOT_CUT_MM, upright=False):
     """Pick the build direction and shave a flat foot. Returns (solid, report).
 
     Among directions the part can stand in, take the one with least overhang.
     The bottom is cut only as deep as needed for a real footprint. `native_up`
     (the model's own upright, e.g. +Y in a GLB) wins near-ties: people expect a
-    figure to stand on its feet."""
+    figure to stand on its feet. `upright`: only that one (a base will hold the part)."""
     extra_ups = list(extra_ups) + ([native_up] if native_up is not None else [])
     m = to_trimesh(solid)
     n, area, cen = np.asarray(m.face_normals), np.asarray(m.area_faces), np.asarray(m.triangles_center)
     V, com, diag = np.asarray(m.vertices), np.asarray(m.center_mass), float(np.linalg.norm(m.extents))
     best = None
-    for up in _candidate_ups(m, extra_ups):
+    only = upright and native_up is not None
+    for up in ([np.asarray(native_up, float) / np.linalg.norm(native_up)] if only else _candidate_ups(m, extra_ups)):
         R = _rot_to_up(up)
         z = V @ R[2]
         z0, height = float(z.min()), float(z.max() - z.min())

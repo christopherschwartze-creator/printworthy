@@ -1,12 +1,4 @@
-# printworthy — packaging metadata for the clean OSS release.
-#
-# NAME IS A PLACEHOLDER: verify availability on PyPI (`pip index versions printworthy`
-# or https://pypi.org/project/printworthy/) AND run a trademark clearance before
-# publishing — the prior product hit exactly this trap (`forge` was already taken).
-# Deliberately MIT (not the old product's Apache-2.0): these tools contain no
-# proprietary IP to protect with a patent grant; publishing them open-source is the
-# chosen "free credibility" path (which forfeits the patent option — a conscious
-# trade, see RELEASE_MANIFEST.md).
+# printworthy: packaging. MIT licence; only permissive dependencies (see license_guard.py).
 [build-system]
 requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
@@ -14,11 +6,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "printworthy"
 version = "0.1.0a1"
-description = "Drop a mesh, get a print-ready package + a plain-English report: printability pre-flight + source-accurate repair + build orientation + reduced-order print-FEM (warp/strength) + graded-infill 3MF + quad retopo. Permissive, geometric/FEM — not a slicer, not artist-grade. (The animation/auto-rig build ships separately.)"
+description = "Drop a 3D model, get a print-ready file and a plain-English report: repair, orientation, supports and brim settings, several colours, hollowing, bases, price quotes. Not a slicer."
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
 license = { text = "MIT" }
-authors = [{ name = "Christopher Schwartze" }]   # set your exact legal name/entity before publishing
+authors = [{ name = "Christopher Schwartze" }]
 keywords = ["3d-printing", "mesh-repair", "fem", "slicer", "warp", "infill", "resin"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -75,10 +67,13 @@ api = ["fastapi>=0.110", "uvicorn>=0.29"]  # MIT/BSD — the farm-endpoint STUB 
 dev = ["pytest>=7.0", "ruff>=0.5", "build", "twine"]
 
 [project.scripts]
-printworthy = "printworthy.cli:main"   # printworthy <check|fix|prep|reinforce|calibrate|app> ...
+printworthy = "printworthy.cli:main"   # printworthy <check|fix|prep|colour|quote|app|...> ...
 
 [project.urls]
 Homepage = "https://github.com/christopherschwartze-creator/printworthy"
+
+[tool.setuptools]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

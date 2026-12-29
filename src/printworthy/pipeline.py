@@ -24,6 +24,7 @@ PrepResult (dict) keys:
   report {markdown, json, md_path, json_path}, report_json (alias for the json),
   files {input, fixed_glb, fixed_stl, prep_stl, prep_3mf?, supports_3mf?,
          quad_obj?, gcode?, report_md, report_json},
+  transform (4 x 4: a point of the uploaded file -> its place in prep.stl),
   renders [png paths], render_captions {stem -> plain caption}, savings (slicer
   numbers or None), channels, cert, fix (fidelity/deviation certificate info or
   None), stages, notes, profile, mode, out_dir,
@@ -47,6 +48,7 @@ import tempfile
 import time
 
 DEFAULT_PRINT_MM = 60.0
+RESIN_WALL_MM = 0.4
 
 # a part whose smallest bbox extent is under this is called "flat" (plates,
 # coasters, lithophanes) -- drives the review's flat_object flag only.
@@ -702,7 +704,8 @@ def _build_review(result, *, work_mesh, checks_before, checks_after,
             d["longest_dim_mm"] = round(max(ext), 2)
             d["min_extent_mm"] = round(min(ext), 3)
             d["flat_object"] = bool(min(ext) < FLAT_MIN_MM)
-            d["size_anchor"] = _size_anchor(max(ext))
+            d["size_advice_plain"] = (result.get("size_advice") or {}).get("line")
+        d["size_anchor"] = _size_anchor(max(ext))
         d["units_source"] = units_source
         d["user_target_size_mm"] = (float(user_target_mm)
                                     if isinstance(user_target_mm, (int, float))
@@ -824,6 +827,17 @@ def _build_review(result, *, work_mesh, checks_before, checks_after,
                 "action_plain": ("If you wanted a solid block instead, close the opening "
                                  "in the program the model came from."),
                 "part_name": "the opening"})
+        hol = (result.get("print_ready") or {}).get("hollow") or {}
+        if hol.get("ok"):
+            warns.append({
+                "severity": "check",
+                "fact_plain": (f"The inside was taken out to a wall of {hol['wall_mm']:g} mm, which saves "
+                               f"{hol['saved_pct']:.0f}% of the resin; {len(hol['holes'])} holes of "
+                               f"{hol['hole_mm']:g} mm near the bottom let it drain."),
+                "consequence_plain": "Resin left inside can leak or crack the part weeks later.",
+                "action_plain": ("Print it tilted or on supports, so that the build plate does not cover the "
+                                 "holes. Wash and cure the inside too."),
+                "part_name": "the drain holes"})
         if ubr.get("opening_closed"):
             warns.insert(0, {
                 "severity": "check",
@@ -971,7 +985,8 @@ def prep(path_or_mesh, *, profile="generic_fdm", material=None, mode=None,
          preset=None,
          fix=True, orient=True, reinforce_load=None, reinforce_force_n=100.0,
          fem_warp=False, fem_strength=False, supports=False,
-         trust_camera=None, keep_shape=False,
+         trust_camera=None, keep_shape=False, base=None, hollow_mm=None,
+         drain_mm=3.5,
          out_dir=None, print_mm=None, nozzle_mm=None, max_faces=None,
          assume_unit=None, check_only=False, slicer_savings=True,
          verbose=False) -> dict:
@@ -1028,6 +1043,12 @@ def prep(path_or_mesh, *, profile="generic_fdm", material=None, mode=None,
                        nozzle are built up (core.print_ready) and up to 1 mm is
                        shaved off the bottom when the part needs a foot to
                        stand on; both are reported.
+    base             : None, or 'round' | 'oval' | 'square' | 'outline': the part
+                       stands upright on a base of that shape (core.plinth),
+                       fused to it. Its height comes on top of the print size.
+    hollow_mm        : None, or a wall thickness: the inside is taken out and
+                       drain holes of drain_mm are drilled (core.hollow). For
+                       resin; an FDM slicer does the same with its infill.
     out_dir          : where the package lands (default: a fresh temp dir).
     print_mm         : longest side of the printed part, mm. Default: keep the
                        mesh's own size if it looks like mm (5-500), else 60 mm.
@@ -1052,7 +1073,8 @@ def prep(path_or_mesh, *, profile="generic_fdm", material=None, mode=None,
                      reinforce_force_n=reinforce_force_n, fem_warp=fem_warp,
                      fem_strength=fem_strength,
                      supports=supports, trust_camera=trust_camera,
-                     keep_shape=keep_shape, out_dir=out_dir,
+                     keep_shape=keep_shape, base=base, hollow_mm=hollow_mm,
+                     drain_mm=drain_mm, out_dir=out_dir,
                      print_mm=print_mm, nozzle_mm=nozzle_mm,
                      max_faces=max_faces, assume_unit=assume_unit,
                      check_only=check_only,
@@ -1076,8 +1098,8 @@ def prep(path_or_mesh, *, profile="generic_fdm", material=None, mode=None,
 
 def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
           reinforce_load, reinforce_force_n, fem_warp, fem_strength,
-          supports=False, trust_camera=None, keep_shape=False,
-          out_dir, print_mm, nozzle_mm, max_faces, assume_unit, check_only,
+          supports=False, trust_camera=None, keep_shape=False, base=None,
+          hollow_mm=None, drain_mm=3.5, out_dir, print_mm, nozzle_mm, max_faces, assume_unit, check_only,
           slicer_savings, verbose):
     import numpy as np
 
@@ -1139,7 +1161,13 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
                                 else prof.get("material", "PLA")))
     nozzle = float(nozzle_mm or prof.get("nozzle_mm")
                    or prof.get("pixel_mm") or 0.4)
+    # resin can print a wall thinner than any nozzle, but it would not survive handling
+    wall_nozzle = max(nozzle, RESIN_WALL_MM) if mode == "resin" else nozzle
+    from .core.plinth import KINDS as _BASES
+    if base is not None and base not in _BASES:
+        raise ValueError(f"base must be one of {', '.join(_BASES)}")
     if check_only:
+        base = hollow_mm = None
         fix = orient = slicer_savings = supports = False
         reinforce_load = None
 
@@ -1423,7 +1451,7 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
             solid = None
             sr = stages.run(
                 "solid",
-                lambda: pry.solidify_for_print(fixed_m, nozzle_mm=nozzle,
+                lambda: pry.solidify_for_print(fixed_m, nozzle_mm=wall_nozzle,
                                                walls=not keep_shape,
                                                source=mesh_mm),
                 label="faces turned consistently, overlapping pieces fused, "
@@ -1432,6 +1460,16 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
                 fixed_m, solid, srep = sr
                 srep["open_wall"] = open_wall
                 result["print_ready"] = srep
+                drawn = srep.pop("drawn", None)
+                if drawn is not None and not _over_budget("smallest-size"):
+                    from .core.size_advice import smallest_size
+                    result["size_advice"] = stages.run(
+                        "smallest-size",
+                        lambda: smallest_size(pry.to_trimesh(drawn), wall_nozzle,
+                                              bed_mm=prof.get("bed_mm"),
+                                              resin=mode == "resin"),
+                        label="walls as drawn against one printed line, at "
+                              "every size (geometric)")
                 if solid is not None:           # fixed.* must be the sound mesh
                     for _p in (glb, stl):
                         if _p:
@@ -1440,21 +1478,54 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
             #    BEFORE the re-check and the certificate, so both measure the
             #    exact mesh that ships
             shipped = fixed_m
+            as_fixed = None                      # without base and cavity: what the certificate judges
+            if (base or hollow_mm) and not (orient and solid is not None):
+                notes.append("no base and no hollowing: "
+                             + ("they need the orientation step" if solid is not None
+                                else "the model could not be made solid"))
             if orient and solid is not None:
                 pr_ = stages.run(
                     "orient",
                     lambda: pry.stand_on_bed(
                         solid, native_up=pry.native_up_for(src_path),
-                        max_cut=0.0 if keep_shape else pry.MAX_FOOT_CUT_MM),
+                        max_cut=0.0 if keep_shape or base else pry.MAX_FOOT_CUT_MM,
+                        upright=bool(base)),
                     label="least overhang among the poses it can stand in "
                           "(geometric)")
                 if pr_ is not None:
                     solid, pose = pr_
                     pose_T = pose.pop("transform")
                     result.setdefault("print_ready", {})["pose"] = pose
+                    if base or hollow_mm:
+                        as_fixed = pry.to_trimesh(solid)
+                        as_fixed.apply_transform(np.linalg.inv(pose_T))
+                    if base:
+                        from .core.plinth import add_base
+                        b_ = stages.run("base", lambda: add_base(solid, base),
+                                        label="a base wide enough for the feet and "
+                                              "the balance, fused to the part")
+                        if b_ is not None:
+                            solid, brep = b_
+                            result["print_ready"]["base"] = brep
+                            if brep["ok"]:
+                                pose_T = np.vstack([np.eye(4)[:2], [0, 0, 1, brep["lift_mm"]],
+                                                    [0, 0, 0, 1]]) @ pose_T
+                                pose.update(pry.footing_facts(solid))
+                    if hollow_mm:
+                        from .core.hollow import hollow as _hollow
+                        h_ = stages.run("hollow",
+                                        lambda: _hollow(solid, hollow_mm, drain_mm),
+                                        label="wall measured in all directions; two "
+                                              "drain holes per cavity")
+                        if h_ is not None:
+                            solid, result["print_ready"]["hollow"] = h_
+                            if h_[1]["ok"]:
+                                pose.update(pry.footing_facts(solid, inside=False))
                     posed = pry.to_trimesh(solid)
                     shipped = posed.copy()      # same faces, in the upload's frame
                     shipped.apply_transform(np.linalg.inv(pose_T))
+            if pose_T is not None:               # where a point of the uploaded file ends up in prep.stl
+                result["transform"] = (pose_T @ np.diag([frame_scale] * 3 + [1.0])).tolist()
             fixed_m = shipped
             work_mesh = fixed_m
             holes_after = _boundary_loops(fixed_m)
@@ -1495,7 +1566,7 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
                 ub = stages.run(
                     "upload-baseline",
                     lambda: ubm.upload_baseline(
-                        baseline_src, fixed_m, frame_scale,
+                        baseline_src, fixed_m if as_fixed is None else as_fixed, frame_scale,
                         wall_mm=(open_wall or {}).get("wall_mm", 0),
                         repair_step_kept_pct=(dev_cert or {}).get(
                             "surface_unchanged_pct")),
@@ -1647,6 +1718,19 @@ def _prep(path_or_mesh, *, profile, material, mode, preset, fix, orient,
         prep_stl = stages.run("package", _export, label="prep.stl (mm, oriented)")
         if prep_stl:
             result["files"]["prep_stl"] = prep_stl
+        if prep_stl and posed is not None and mode == "fdm":
+            # the same part with the settings it needs, for opening in a slicer
+            def _project():
+                from . import slicer as sl
+                st = sl.project_settings(pose, dict(prof, layer_mm=min(prof.get("layer_mm") or 0.2,
+                                                                       0.5 * nozzle)))
+                name = os.path.splitext(os.path.basename(src_path))[0] if src_path else "part"
+                sl.write_project(work_mesh, os.path.join(out_dir, "prep.3mf"), st, name, prof.get("bed_mm"))
+                return st
+            st = stages.run("project", _project, label="prep.3mf: the part with its settings")
+            if st is not None:
+                result["files"]["project_3mf"] = os.path.join(out_dir, "prep.3mf")
+                result["print_settings"] = st
 
     # -- 5b. support render (preset-only; the review's third image) -----------
     # COST-AWARE gate: this stage costs about as much as the re-check (both

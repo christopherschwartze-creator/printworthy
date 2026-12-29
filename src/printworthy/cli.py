@@ -13,11 +13,13 @@ Exit codes: 0 = PASS/WARN, 1 = FAIL, 2 = rejected/error.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 
 def _add_common(p, *, full=False):
-    p.add_argument("path", help="mesh file (GLB/OBJ/STL/PLY/OFF/3MF)")
+    p.add_argument("path", help="mesh file (GLB/OBJ/STL/PLY/OFF/3MF), or a "
+                                "folder of them")
     p.add_argument("--profile", default="generic_fdm",
                    help="printer preset (ender3|prusa_mk4|bambu_a1|bambu_x1c|"
                         "generic_fdm|generic_resin_msla or an alias)")
@@ -33,7 +35,8 @@ def _add_common(p, *, full=False):
                    help="nozzle / min feature mm (default: the profile's)")
     p.add_argument("--material", default=None, help="PLA|PETG|ABS|resin|...")
     p.add_argument("--out", default=None,
-                   help="output folder (default: a fresh temp dir)")
+                   help="output folder (default: a fresh temp dir; for a "
+                        "folder of models: FOLDER_print next to it)")
     p.add_argument("--max-faces", type=int, default=None,
                    help="decimate above this many faces before analysis "
                         "(default 60000; lower = faster triage)")
@@ -57,6 +60,23 @@ def _add_common(p, *, full=False):
                             "supports.3mf, at the orientation that ships "
                             "(run `printworthy supports -h` for the standalone "
                             "form with tunable percentiles)")
+        p.add_argument("--base", default=None, nargs="?", const="round",
+                       choices=("round", "oval", "square", "outline"),
+                       help="stand the part upright on a base (default shape: "
+                            "round)")
+        p.add_argument("--hollow", default=None, nargs="?", const=2.0,
+                       type=float, metavar="WALL_MM",
+                       help="for resin: take the inside out, leaving a wall "
+                            "this thick (default 2), with drain holes")
+        p.add_argument("--drain", default=3.5, type=float, metavar="MM",
+                       help="width of the drain holes (default 3.5)")
+        p.add_argument("--open", default=None, nargs="?", const="any",
+                       choices=("any", "prusa", "superslicer", "orca", "bambu"),
+                       help="open the result in the installed slicer, with "
+                            "its settings")
+        p.add_argument("--pdf", action="store_true",
+                       help="also write report.pdf: one page to hand over with "
+                            "the part, with the fingerprint of the file")
         p.add_argument("--keep-shape", action="store_true",
                        help="seal and orient only: do not build up walls "
                             "thinner than the nozzle, do not shave a flat foot")
@@ -85,6 +105,24 @@ def _emit(res, as_json):
     if v == "FAIL":
         return 1
     return 2
+
+
+def _run_folder(a, kw):
+    """check / fix / prep for every model in a folder, one after the other."""
+    from .batch import batch_prep
+    from .core._mesh_util import say
+    out = a.out or a.path.rstrip("/\\") + "_print"
+
+    def tell(i, n, r):
+        say(f"{i}/{n} {str(r['verdict']):8} {r['file']}  {r['seconds']:.0f} s  "
+            f"{r['error'] or r['headline'] or ''}"[:230])
+    b = batch_prep(a.path, out, progress=tell, **kw)
+    if a.json:
+        import json as _json
+        say(_json.dumps(b, indent=2, default=str))
+    else:
+        say(b["note"] + (f"; table: {b['summary_csv']}" if b["summary_csv"] else ""))
+    return 0 if b["ok"] else (1 if b["n_total"] else 2)
 
 
 def _build_supports_cli():
@@ -188,6 +226,9 @@ def main(argv=None):
             return 2
     if argv and argv[0] == "supports":
         return _run_supports(argv[1:])
+    from . import extras
+    if argv and argv[0] in extras.COMMANDS:
+        return extras.main(argv)
 
     ap = argparse.ArgumentParser(
         prog="printworthy",
@@ -221,6 +262,9 @@ def main(argv=None):
                    help="mesh -> risk-driven support ENFORCER/BLOCKER 3MF "
                         "(run `printworthy supports -h`)")
 
+    for name, what in extras.COMMANDS.items():
+        sub.add_parser(name, add_help=False, help=f"{what} (run `printworthy {name} -h`)")
+
     p_app = sub.add_parser("app", help="launch the Gradio front door")
     p_app.add_argument("--port", type=int, default=7860)
     p_app.add_argument("--share", action="store_true")
@@ -238,25 +282,37 @@ def main(argv=None):
             return 2
 
     from .pipeline import prep
-    common = dict(profile=a.profile, print_mm=a.print_mm, nozzle_mm=a.nozzle,
-                  material=a.material, out_dir=a.out, max_faces=a.max_faces,
-                  assume_unit=getattr(a, "assume_unit", None))
+    kw = dict(profile=a.profile, print_mm=a.print_mm, nozzle_mm=a.nozzle,
+              material=a.material, max_faces=a.max_faces,
+              assume_unit=getattr(a, "assume_unit", None))
+    if a.cmd == "check":
+        kw.update(check_only=True, fem_warp=a.fem, fem_strength=a.strength,
+                  mode=a.mode)
+    elif a.cmd == "fix":
+        kw.update(fix=True, orient=False, slicer_savings=False)
+    else:  # prep
+        kw.update(mode=a.mode, fix=not a.no_fix, orient=not a.no_orient,
+                  fem_warp=a.fem, fem_strength=a.strength,
+                  reinforce_load=a.reinforce, reinforce_force_n=a.force,
+                  supports=a.supports, keep_shape=a.keep_shape, base=a.base,
+                  hollow_mm=a.hollow, drain_mm=a.drain,
+                  slicer_savings=not a.no_slicer)
     # prep() is itself never-raise, but wrap the dispatch so nothing (arg glue,
     # emit) can leak a traceback to a novice at the console.
     try:
-        if a.cmd == "check":
-            res = prep(a.path, check_only=True, fem_warp=a.fem,
-                       fem_strength=a.strength, mode=a.mode, **common)
-        elif a.cmd == "fix":
-            res = prep(a.path, fix=True, orient=False, slicer_savings=False,
-                       **common)
-        else:  # prep
-            res = prep(a.path, mode=a.mode, fix=not a.no_fix,
-                       orient=not a.no_orient, fem_warp=a.fem,
-                       fem_strength=a.strength, reinforce_load=a.reinforce,
-                       reinforce_force_n=a.force,
-                       supports=a.supports, keep_shape=a.keep_shape,
-                       slicer_savings=not a.no_slicer, **common)
+        if os.path.isdir(a.path):
+            return _run_folder(a, kw)
+        res = prep(a.path, out_dir=a.out, **kw)
+        if getattr(a, "pdf", False) and (res.get("files") or {}).get("prep_stl"):
+            from .pdf_report import write_pdf
+            res["files"]["report_pdf"] = write_pdf(res)
+        if getattr(a, "open", None) and res.get("verdict") in ("PASS", "WARN"):
+            from .core._mesh_util import say
+            from .slicer import open_in_slicer
+            f = res.get("files") or {}
+            r = open_in_slicer(f.get("project_3mf") or f.get("prep_stl"),
+                               None if a.open == "any" else a.open)
+            say(f"Opened in {r['slicer']}." if r["ok"] else f"Not opened: {r['note']}")
         return _emit(res, a.json)
     except Exception as e:
         from .core._mesh_util import say

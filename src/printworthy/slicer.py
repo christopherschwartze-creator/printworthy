@@ -29,7 +29,8 @@ import subprocess
 import sys
 import tempfile
 
-__all__ = ["find_slicer", "estimate", "compare", "parse_gcode_stats"]
+__all__ = ["find_slicer", "estimate", "compare", "parse_gcode_stats",
+           "project_settings", "write_project", "open_in_slicer"]
 
 _TIMEOUT_S = 300          # hard wall per slice subprocess
 _FIL_DIAMETER_MM = 1.75   # only used to derive mm3 from a length-only footer
@@ -67,6 +68,12 @@ def _windows_install_dirs():
     return out
 
 
+def _name_of(path):
+    """Which slicer an executable is, by its file name (PrusaSlicer if unclear)."""
+    b = os.path.basename(str(path)).lower()
+    return next((n for n, _ in _CANDIDATES if n in b), "prusa")
+
+
 def find_slicer(prefer=None):
     """Locate an installed slicer CLI.
 
@@ -76,6 +83,11 @@ def find_slicer(prefer=None):
     Never raises."""
     try:
         import shutil
+        own = os.environ.get("PRINTWORTHY_SLICER")     # a slicer that is not installed the usual way
+        if own and os.path.isfile(own):
+            name = _name_of(own)
+            if prefer in (None, name):
+                return {"name": name, "path": own}
         order = list(_CANDIDATES)
         if prefer:
             order.sort(key=lambda c: c[0] != prefer)
@@ -200,6 +212,74 @@ def parse_gcode_stats(text):
     return out
 
 
+# ---------------------------------------------- hand the part over, with settings
+
+SUPPORT_SHARE = 0.01   # more overhang than this share of the surface: print with supports
+BRIM_MM = 5
+
+
+def project_settings(pose, profile=None):
+    """Settings this part needs, from how it stands on the bed (print_ready.stand_on_bed):
+    {PrusaSlicer key: value}. Only what follows from the part; the rest stays the user's own."""
+    pose, p = pose or {}, profile or {}
+    s = {}
+    if p.get("layer_mm"):
+        s["layer_height"] = "%g" % p["layer_mm"]
+    if (pose.get("support_area_frac") or 0) > SUPPORT_SHARE or pose.get("hanging_pieces"):
+        s["support_material"] = "1"
+    if pose.get("brim"):
+        s["brim_type"], s["brim_width"] = "outer_only", str(BRIM_MM)
+    return s
+
+
+def write_project(mesh, out_path, settings=None, name="part", bed_mm=None):
+    """`mesh` (mm, standing on z = 0) as a 3MF that brings its settings along. They are set
+    for the part, not for the printer: the user's own printer and filament profiles stay."""
+    import numpy as np
+    from .core.threemf_writer import Volume, write_3mf
+    V = np.asarray(mesh.vertices, float)
+    V = V - np.append((V[:, :2].min(0) + V[:, :2].max(0)) / 2, 0)
+    bed = bed_mm or (200.0, 200.0)
+    return write_3mf([dict(name=name, volumes=[Volume(V, mesh.faces, name=name)], settings=dict(settings or {}),
+                           at=(bed[0] / 2, bed[1] / 2))], out_path)
+
+
+def _window_exe(slicer):
+    """The program with a window that belongs to a slicer's command-line program."""
+    p = slicer["path"]
+    d, b = os.path.split(p)
+    for a in ("-console", "_console"):
+        w = os.path.join(d, b.replace(a, ""))
+        if a in b and os.path.isfile(w):
+            return w
+    return p
+
+
+def open_in_slicer(path, prefer=None):
+    """Open a file in the installed slicer, in its own window. -> {ok, slicer, pid, note}"""
+    try:
+        path = os.path.abspath(str(path))
+        if not os.path.isfile(path):
+            return {"ok": False, "note": "file not found: %s" % path}
+        s = find_slicer(prefer)
+        if sys.platform == "darwin" and s is None:     # macOS keeps programs in bundles
+            for name, app in (("prusa", "PrusaSlicer"), ("orca", "OrcaSlicer"), ("bambu", "BambuStudio")):
+                if prefer in (None, name) and os.path.isdir("/Applications/%s.app" % app):
+                    p = subprocess.Popen(["open", "-a", app, path])
+                    return {"ok": True, "slicer": name, "pid": p.pid, "note": ""}
+        if s is None or (prefer and s["name"] != prefer):
+            return {"ok": False, "note": "no slicer found%s; set PRINTWORTHY_SLICER to its path, or open the 3MF by hand"
+                                         % (" called " + prefer if prefer else "")}
+        kw = {}
+        if sys.platform == "win32":                    # on its own: closing this program leaves it open
+            kw["creationflags"] = 0x00000008 | 0x00000200
+        p = subprocess.Popen([_window_exe(s), path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, close_fds=True, **kw)
+        return {"ok": True, "slicer": s["name"], "pid": p.pid, "note": ""}
+    except Exception as e:
+        return {"ok": False, "note": "could not start the slicer (%s: %s)" % (type(e).__name__, e)}
+
+
 # ------------------------------------------------------------------ estimate
 
 def _profile_flags(name, profile):
@@ -285,10 +365,7 @@ def estimate(model_path, profile=None, slicer=None,
     try:
         # -- resolve the slicer -------------------------------------------
         if isinstance(slicer, str):
-            name = next((n for n, _ in _CANDIDATES
-                         if n.split("-")[0] in os.path.basename(slicer).lower()
-                         or n in os.path.basename(slicer).lower()), None)
-            slicer = {"name": name or "prusa", "path": slicer}
+            slicer = {"name": _name_of(slicer), "path": slicer}
         if slicer is None:
             slicer = find_slicer((profile or {}).get("slicer_prefer"))
         if not slicer:

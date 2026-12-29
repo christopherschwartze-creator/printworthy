@@ -5,7 +5,44 @@ All notable changes to **printworthy** are recorded here. Format loosely follows
 
 ## Unreleased
 
+### Changed
+- **Everything is free.** What was planned as a paid package is now part of this one, see below.
+- Resin mode builds up walls thinner than 0.42 mm; it used to measure against the pixel size, and a
+  0.06 mm wall passed.
+- `batch_prep` writes a short table instead of some hundred columns, and two files with the same
+  name (chair.glb, chair.stl) no longer share one folder.
+
 ### Added
+- **Printing in several colours** (`printworthy colour`, `core/colour_print.py`, and in the app).
+  A textured model becomes a printable part painted in 2 to 16 filaments: `colour.3mf` for
+  PrusaSlicer, Orca and Bambu Studio. The colours are chosen for the model, or you name your own.
+- **Price quotes** (`printworthy quote`): one file or a folder, from your own rates; the same file
+  always gets the same price, and without rates there is none.
+- **Warp pre-compensation** (`printworthy precompensate`): bends the part against the warp that is
+  predicted. If the prediction does not get better, the part comes back unchanged.
+- **Two materials by load** (`printworthy multimat`): the rigid one where the part is stressed most.
+- **`prep --pdf`**: one page to hand over with the part, with the fingerprint of the file.
+- **A base** (`core/plinth.py`; `--base round|oval|square|outline`, `prep(base=...)`). The part
+  stands upright on a base as wide as its feet and its balance need: it survives being tipped by
+  20 degrees. The model sinks in just far enough (at most 1 mm) for every foot to be fused.
+- **Hollowing with drain holes for resin** (`core/hollow.py`; `--hollow [WALL] --drain MM`). The wall
+  is measured in all directions, so it is nowhere thinner than asked; thin arms stay solid. Every
+  cavity gets two holes near its bottom; one that is too small for a hole stays solid, so nothing
+  is ever sealed in.
+- **The smallest size that prints well** (`core/size_advice.py`), in every report: how much of the
+  surface sits on walls too thin for the nozzle at this size, how much of the outline is too fine
+  for a printed line, and from which size on it prints as drawn. The report names which of the two
+  sets the limit.
+- **`prep.3mf`** next to `prep.stl`: the same part with the settings it needs (layer height, supports,
+  brim). They are set for the part, so your own printer and filament profiles stay. `--open` starts
+  the installed slicer with it (`slicer.open_in_slicer`; `PRINTWORTHY_SLICER` points to one that is
+  not in a usual place).
+- **Folders**: `check`, `fix` and `prep` take a folder. A broken file gets a line that says why and
+  never stops the others. All finished parts lie side by side as `<name>.stl`, next to one table.
+- **App**: base, hollowing and resin printers; a tab for many models at once; a button that opens the
+  result in the slicer when the app runs on your own computer.
+- `result["transform"]`: where a point of the uploaded file ends up in `prep.stl`.
+- `tests/features.py`: known answers for all of this, each with a control that must fail.
 - **Certificate baseline = the uploaded file** (`core/_upload_baseline.py`). The
   repair certificate measured the fix against the analysis copy (welded, maybe
   decimated) and so could not see anything ingress processing did first. Every

@@ -161,7 +161,9 @@ def _model_xml(objects: Sequence) -> str:
     out.append(' </resources>')
     out.append(' <build>')
     for obj in objects:
-        out.append(f'  <item objectid="{obj["id"]}"/>')
+        at = obj.get("at")
+        where = "" if at is None else f' transform="1 0 0 0 1 0 0 0 1 {at[0]:.4f} {at[1]:.4f} 0"'
+        out.append(f'  <item objectid="{obj["id"]}"{where}/>')
     out.append(' </build>')
     out.append('</model>')
     return "\n".join(out) + "\n"
@@ -181,6 +183,8 @@ def _prusa_config_xml(objects: Sequence) -> str:
         out.append(f' <{OBJECT_TAG} {ID_ATTR}="{obj["id"]}" '
                    f'{INSTANCESCOUNT_ATTR}="1">')
         out.append(_meta(2, OBJECT_TYPE, NAME_KEY, obj["name"]))
+        for k, v in (obj.get("settings") or {}).items():       # overrides for this part only
+            out.append(_meta(2, OBJECT_TYPE, k, v))
         for vol in obj["volumes"]:
             out.append(f'  <{VOLUME_TAG} '
                        f'{FIRST_TRIANGLE_ID_ATTR}="{vol["firstid"]}" '
@@ -211,6 +215,19 @@ def _prusa_config_xml(objects: Sequence) -> str:
 _ORCA_INFILL_KEY = "sparse_infill_density"
 
 
+def _orca_settings(settings):
+    """PrusaSlicer's names for settings of a whole part -> those of Orca and Bambu Studio."""
+    out = {}
+    for k, v in (settings or {}).items():
+        if k == "fill_density":
+            out[_ORCA_INFILL_KEY] = v                  # a percent option, written with its sign
+        elif k == "support_material":
+            out["enable_support"] = v
+        elif k in ("layer_height", "brim_width", "brim_type"):
+            out[k] = v
+    return out
+
+
 def _orca_config_xml(objects: Sequence) -> str:
     """Best-effort Metadata/model_settings.config for Orca/Bambu. Same modifier
     GEOMETRY; Orca marks the volume <part ... subtype="modifier_part"> and reads
@@ -220,6 +237,8 @@ def _orca_config_xml(objects: Sequence) -> str:
     for obj in objects:
         out.append(f' <object id="{obj["id"]}">')
         out.append(f'  <metadata key="name" value="{_xml_escape(obj["name"])}"/>')
+        for k, v in _orca_settings(obj.get("settings")).items():
+            out.append(f'  <metadata key="{_xml_escape(k)}" value="{_xml_escape(v)}"/>')
         for vol in obj["volumes"]:
             subtype = "modifier_part" if vol["is_modifier"] else "normal_part"
             out.append(f'  <part id="{vol["part_id"]}" subtype="{subtype}" '
@@ -262,6 +281,8 @@ def write_3mf(parts: Sequence, out_path: str, *, include_orca=True) -> str:
         base ModelPart; subsequent modifier Volumes carry the infill overrides.
         All volumes of a part are concatenated into that object's single mesh, and
         each volume's [firstid,lastid] triangle range is recorded in the config.
+        Optional: "settings" {key: value}, overrides for the whole part under PrusaSlicer's
+        names (translated for Orca and Bambu Studio), and "at" (x, y), its place on the bed.
 
     Returns out_path. Raises only on bad input (caller wraps).
     """
@@ -297,9 +318,9 @@ def write_3mf(parts: Sequence, out_path: str, *, include_orca=True) -> str:
             part_id += 1
         V = np.vstack(all_v) if all_v else np.zeros((0, 3))
         F = np.vstack(all_f) if all_f else np.zeros((0, 3), np.int64)
-        model_objects.append({"id": next_obj_id, "vertices": V, "faces": F})
+        model_objects.append({"id": next_obj_id, "vertices": V, "faces": F, "at": part.get("at")})
         cfg_objects.append({"id": next_obj_id, "name": part["name"],
-                            "volumes": cfg_vols})
+                            "volumes": cfg_vols, "settings": part.get("settings")})
         next_obj_id += 1
 
     model_xml = _model_xml(model_objects)

@@ -1,0 +1,18 @@
+{
+  "_comment": [
+    "Your prices for `printworthy quote FILE --rates rates.json`. The numbers here are examples: put in your own.",
+    "currency: only a label, nothing is converted.",
+    "machine_per_h: what an hour of your printer costs you (power, wear, buying it).",
+    "material_per_kg: what a kilogram of this material costs you.",
+    "labor_flat: a fixed amount per job, always added once.",
+    "margin_pct: added on top of material + machine + labor_flat.",
+    "min_price: no job is cheaper than this.",
+    "If the model needed a real repair, the quote suggests one more labor_flat, separately and not in the total."
+  ],
+  "currency": "EUR",
+  "machine_per_h": 2.5,
+  "material_per_kg": 25.0,
+  "labor_flat": 5.0,
+  "margin_pct": 30,
+  "min_price": 8.0
+}

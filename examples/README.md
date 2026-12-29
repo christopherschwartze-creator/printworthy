@@ -2,7 +2,7 @@
 
 Three copy-paste walkthroughs with the **exact commands** and the **real measured
 outcomes** from the validation runs. Every number below is pulled from a report in this
-repo (`FOOLPROOF_REPORT.md`, `ADJUSTMENT_REPORT.md`) or the pro `S2_FEATURES_REPORT.md` —
+repo (`FOOLPROOF_REPORT.md`, `ADJUSTMENT_REPORT.md`) or was measured for the feature (July 2026) —
 none are invented, and every physics estimate keeps its honesty label.
 
 > Bring your own mesh: any `.glb / .stl / .obj / .ply`. The renders shown in the top-level
@@ -22,7 +22,7 @@ tunnels, walls thinner than a nozzle. `check` tells you what's wrong in one sent
 printworthy check axe.glb
 
 # the source-accurate repair alone (writes a fixed mesh + certificate)
-printworthy fix axe.glb -o axe_fixed.stl
+printworthy fix axe.glb --out axe_fixed
 ```
 
 **What you get (measured on the real axe, `foolproof/results/ai_axe`):**
@@ -68,8 +68,7 @@ printworthy reinforce bracket.stl -o reinforced.3mf \
   (see [the render](../docs/images/reinforce-dense-core.png)).
 - A **gradient pre-screen**: if the stress field is too uniform for a graded split to
   matter, it tells you plainly to use flat uniform infill instead of pretending a split
-  helps (the pro multi-material path refuses the same way — *"stress too uniform for a
-  material split to matter"*, `S2_FEATURES_REPORT.md`).
+  helps (`printworthy multimat` refuses the same way).
 
 > **Honest scope:** the importance field is a **relative / comparative, uncalibrated**
 > load path — it is *not* a certified factor-of-safety. Run `printworthy calibrate` on one
@@ -105,7 +104,7 @@ print(out["ok"], out["n_enforcers"], out["n_blockers"], out["note"])
 # open bracket_supported.3mf in PrusaSlicer; result carries "uncalibrated": True
 ```
 
-**What was measured** (PrusaSlicer 2.9.6 CLI, auto-detect OFF, `S2_FEATURES_REPORT.md`):
+**What was measured** (PrusaSlicer 2.9.6 CLI, auto-detect OFF):
 
 - On a watertight L-bracket with one 20 mm overhang shelf: baseline **0 support segments /
   2.99 cm³** → with the enforcer volume, **66 segments / 4.26 cm³** = **+1.27 cm³ (+42.5 %)**
@@ -133,7 +132,7 @@ from printworthy.split import split_for_bed
 result = split_for_bed(mesh, profile="generic_fdm", smart=True)   # opt-in
 ```
 
-Measured (`S2_FEATURES_REPORT.md`): a 90×86×18 mm bracket that won't fit a 60 mm bed →
+Measured: a 90×86×18 mm bracket that won't fit a 60 mm bed →
 **7 printable, bed-fitting parts joined by 18 peg/socket connectors**, volume conserved to
 **0.047 %** (pure boolean neck-cut: **0.000 %**). On a dumbbell control the seam lands **on
 the neck** (origin x = −3.48; 3.48 mm to the neck ≪ 12.5 mm to the nearest lobe), defeating

@@ -5,9 +5,12 @@ One drop-zone for a complete novice: drop a mesh -> plain-words verdict badge
 -> risk renders -> download prep.stl + review.md.  Opt-in warp physics
 (~1 min, estimate, uncalibrated).
 
+A second tab does the same for many models at once. When the app runs on your own
+computer and a slicer is installed, a button opens the result in it. Models with colours can be printed in several filaments.
+
 Deliberately EXCLUDED from this UI (the code paths stay in the package, use
 the CLI / API for them): reinforce / graded-infill 3MF, slicer
-savings, resin mode, autorig.
+savings, autorig.
 
 Gradio is an optional extra (``pip install gradio``, or the ``[app]`` extra
 if printworthy is installed from PyPI); this module imports clean without it and
@@ -63,6 +66,12 @@ _UNITS = {"Auto-detect": None,
           "Centimetres (cm)": "cm",
           "Metres (m)": "m",
           "Inches": "inch"}
+
+_BASES = {"No base": None, "Round": "round", "Oval": "oval",
+          "Square": "square", "Follows the feet": "outline"}
+
+_COLOURS = {"One colour": 0, "2 filaments": 2, "3 filaments": 3, "4 filaments": 4,
+            "5 filaments": 5, "8 filaments": 8}
 
 INTRO = """# printworthy
 **Drop a 3D model. Get back a print-ready file and a summary report.**
@@ -274,14 +283,15 @@ def _gallery(result):
 
 
 def _downloads(result, review_path):
-    """The Space slice ships: the fixed model (prep.stl), the review
+    """The Space slice ships: the fixed model (prep.stl, and prep.3mf with its
+    print settings), the review
     (review.md), and the full technical report (report.md — the review's
     fine print points the user at it, so it must actually be present)."""
     files = result.get("files") or {}
     out = []
-    stl = files.get("prep_stl")
-    if stl and os.path.exists(str(stl)):
-        out.append(str(stl))
+    for k in ("colour_3mf", "project_3mf", "prep_stl"):   # the one with settings first
+        if files.get(k) and os.path.exists(str(files[k])):
+            out.append(str(files[k]))
     if review_path and os.path.exists(str(review_path)):
         out.append(str(review_path))
     rep = files.get("report_md")
@@ -293,21 +303,24 @@ def _downloads(result, review_path):
 # ---------------------------------------------------------------------------
 #  handler (generator: immediate 'working' feedback, then the result)
 # ---------------------------------------------------------------------------
-def run(file, printer, resize, print_mm, unit, nozzle, material,
-        fix, orient, fem):
-    """Yields: badge_html, report_md, gallery, downloads."""
-    empty = ("", [], [])
-    if not file:
-        yield (_badge("WARN", "Drop a 3D model (GLB / OBJ / STL / PLY / "
-                              "OFF / 3MF) to start."), *empty)
-        return
-    wait = ("Checking your file now. Big files can take a few minutes."
-            + (" The warp physics pass adds about a minute more."
-               if fem else ""))
-    yield (_badge("WORKING", wait), *empty)
+def _hosted():
+    """Running on a server for others, not on the user's own computer?"""
+    return bool((os.environ.get("PRINTWORTHY_PRESET") or "").strip() or os.environ.get("SPACE_ID"))
 
-    from .pipeline import prep
-    kw = {}
+
+def _options(printer, resize, print_mm, unit, nozzle, material, fix, orient,
+             fem, base, hollow, wall, colours=None):
+    """The controls of the page as arguments of prep()."""
+    from .profiles import get_profile
+    resin = get_profile(printer).get("technology") == "resin"
+    kw = dict(profile=printer, print_mm=float(print_mm) if resize else None,
+              assume_unit=_UNITS.get(unit),
+              # a resin printer has pixels, not a nozzle
+              nozzle_mm=float(nozzle) if nozzle and not resin else None,
+              material=str(material) if material and not resin else None,
+              fix=bool(fix), orient=bool(orient), fem_warp=bool(fem) and not resin,
+              base=_BASES.get(base), hollow_mm=float(wall) if hollow else None,
+              slicer_savings=False)
     try:  # optional Space-side face cap (keeps free-CPU jobs inside timeout)
         mf = int(os.environ.get("PRINTWORTHY_MAX_FACES", "0"))
         if mf > 0:
@@ -321,19 +334,37 @@ def run(file, printer, resize, print_mm, unit, nozzle, material,
     preset = (os.environ.get("PRINTWORTHY_PRESET") or "").strip() or None
     if preset:
         kw["preset"] = preset
+    return kw
+
+
+def run(file, *controls):
+    """`controls` as in _options. Yields: badge_html, report_md, gallery,
+    downloads, path of the file to open in a slicer."""
+    printer, resize, print_mm, unit, nozzle, material, fix, orient, fem = controls[:9]
+    colours = _COLOURS.get(controls[12], 0) if len(controls) > 12 else 0
+    empty = ("", [], [], None)
+    if not file:
+        yield (_badge("WARN", "Drop a 3D model (GLB / OBJ / STL / PLY / "
+                              "OFF / 3MF) to start."), *empty)
+        return
+    wait = ("Checking your file now. Big files can take a few minutes."
+            + (" The warp physics pass adds about a minute more."
+               if fem else ""))
+    yield (_badge("WORKING", wait), *empty)
+
+    from .pipeline import prep
     # prep() is never-raise, but keep the UI itself foolproof: any surprise
     # becomes a clean FAIL badge, never a Gradio traceback.
     try:
-        unit_code = _UNITS.get(unit)
-        res = prep(file, profile=printer,
-                   print_mm=float(print_mm) if resize else None,
-                   assume_unit=unit_code,
-                   nozzle_mm=float(nozzle) if nozzle else None,
-                   material=str(material) if material else None,
-                   fix=bool(fix), orient=bool(orient),
-                   fem_warp=bool(fem),
-                   slicer_savings=False,       # no slicer on the Space
-                   **kw)
+        if colours:
+            from .core.colour_print import colour_print
+            c = colour_print(file, colours=colours, **_options(*controls))
+            # a file without colours still gets the ordinary treatment
+            res = c.get("prep") or prep(file, **_options(*controls))
+            res["files"] = dict(res.get("files") or {}, **(c.get("files") or {}))
+            painted = c.get("note")
+        else:
+            res, painted = prep(file, **_options(*controls)), None
     except Exception as e:
         yield (_badge("FAIL", f"Could not process this file "
                               f"({type(e).__name__}). Your model was not "
@@ -350,24 +381,54 @@ def run(file, printer, resize, print_mm, unit, nozzle, material,
     review_path = _write_review(md, res)
     badge = _badge(verdict, res.get("headline", ""),
                    extras=(_trust_line(res, bool(fix)),
-                           _size_line(res, bool(resize), _UNITS.get(unit))))
-    yield badge, md, _gallery(res), _downloads(res, review_path)
+                           _size_line(res, bool(resize), _UNITS.get(unit)),
+                           (res.get("size_advice") or {}).get("line"),
+                           painted and "Colours: " + painted))
+    f = res.get("files") or {}
+    yield (badge, md, _gallery(res), _downloads(res, review_path),
+           f.get("colour_3mf") or f.get("project_3mf") or f.get("prep_stl"))
+
+
+def run_many(files, *controls):
+    """The same for several models. Yields: status, table, zip with everything."""
+    from .batch import batch_prep
+    head = ["file", "verdict", "longest_mm", "prints_well_from_mm", "supports", "brim", "headline", "error"]
+    if not files:
+        yield "Drop some models first.", [], None
+        return
+    import queue
+    import shutil
+    import tempfile
+    import threading
+    out, done, rows = tempfile.mkdtemp(prefix="printworthy_many_"), queue.Queue(), []
+    kw = _options(*controls)
+    # in a thread, so that the page can show each model as soon as it is ready
+    t = threading.Thread(target=lambda: done.put(("end", batch_prep(None, out, files=list(files), progress=lambda i, n, r: done.put(("one", r)), **kw))),
+                         daemon=True)
+    t.start()
+    yield f"Working on 1 of {len(files)} ...", rows, None
+    while True:
+        kind, x = done.get()
+        if kind == "end":
+            break
+        rows = rows + [[_plain_headline(x[k]) if k in ("headline", "error") else x[k] for k in head]]
+        yield f"{len(rows)} of {len(files)} done", rows, None
+    z = shutil.make_archive(out, "zip", out)
+    yield f"{x['n_ok']} of {x['n_total']} models are ready to print.", rows, z
+
+
+def _open(path):
+    """Button: open the finished file in the slicer on this computer."""
+    if not path:
+        return "Prep a model first."
+    from .slicer import open_in_slicer
+    r = open_in_slicer(path)
+    return f"Opened in {r['slicer']}." if r["ok"] else f"Not opened: {r['note']}"
 
 
 # ---------------------------------------------------------------------------
 #  UI
 # ---------------------------------------------------------------------------
-def _fdm_profiles(profiles):
-    """Only FDM printers in this UI (resin mode is CLI/API-only for now)."""
-    try:
-        keep = [k for k, v in profiles.items()
-                if not (isinstance(v, dict)
-                        and str(v.get("technology", "fdm")).lower() == "resin")]
-        return keep or list(profiles)
-    except Exception:
-        return list(profiles)
-
-
 def build_demo():
     """Construct (not launch) the Gradio Blocks app. Raises RuntimeError with
     install guidance if gradio is absent."""
@@ -379,17 +440,25 @@ def build_demo():
             "`pip install gradio`.") from e
 
     from .profiles import PRINTER_PROFILES
-    printers = _fdm_profiles(PRINTER_PROFILES)
-    default_printer = "generic_fdm" if "generic_fdm" in printers else printers[0]
+    from .slicer import find_slicer
+    printers = [(v.get("display", k), k) for k, v in PRINTER_PROFILES.items()]
+    can_open = not _hosted() and find_slicer() is not None
 
     with gr.Blocks(title="printworthy") as demo:
         gr.Markdown(INTRO)
         with gr.Row():
             with gr.Column(scale=1):
-                file = gr.File(label="Your 3D model", type="filepath",
-                               file_types=[".glb", ".gltf", ".obj", ".stl",
-                                           ".ply", ".off", ".3mf"])
-                printer = gr.Dropdown(printers, value=default_printer,
+                kinds = [".glb", ".gltf", ".obj", ".stl", ".ply", ".off", ".3mf"]
+                with gr.Tabs():
+                    with gr.Tab("One model"):
+                        file = gr.File(label="Your 3D model", type="filepath",
+                                       file_types=kinds)
+                        go = gr.Button("Prep it", variant="primary")
+                    with gr.Tab("Many models"):
+                        files = gr.File(label="Your 3D models", type="filepath",
+                                        file_types=kinds, file_count="multiple")
+                        go_many = gr.Button("Prep them all", variant="primary")
+                printer = gr.Dropdown(printers, value="generic_fdm",
                                       label="Printer")
                 with gr.Row():
                     fix = gr.Checkbox(
@@ -412,6 +481,21 @@ def build_demo():
                     unit = gr.Dropdown(
                         list(_UNITS), value="Auto-detect",
                         label="File units (set this if the size reads wrong)")
+                with gr.Accordion("Base and hollowing", open=False):
+                    base = gr.Dropdown(
+                        list(_BASES), value="No base",
+                        label="Base — the model stands upright on it")
+                    hollow = gr.Checkbox(
+                        label="Hollow it out, with drain holes (for resin "
+                              "printers)", value=False)
+                    wall = gr.Slider(1.0, 5.0, value=2.0, step=0.1,
+                                     label="Wall when hollow (mm)")
+                with gr.Accordion("Colours", open=False):
+                    colours = gr.Dropdown(
+                        list(_COLOURS), value="One colour",
+                        label="Print it in several filaments — takes the "
+                              "colours from the model's picture (one model "
+                              "at a time)")
                 with gr.Accordion("Advanced", open=False):
                     nozzle = gr.Slider(
                         0.1, 1.0, value=0.4, step=0.05,
@@ -419,21 +503,38 @@ def build_demo():
                     material = gr.Dropdown(
                         ["PLA", "PETG", "ABS"], value="PLA",
                         label="Material — used by the warp estimate")
-                go = gr.Button("Prep it", variant="primary")
                 gr.Markdown(PRIVACY)
             with gr.Column(scale=2):
                 badge = gr.HTML()
+                ready = gr.State(None)
+                with gr.Row(visible=can_open):
+                    opener = gr.Button("Open in slicer")
+                    opened = gr.Markdown()
                 gallery = gr.Gallery(label="Visual checks", columns=2,
                                      height=380, object_fit="contain")
                 downloads = gr.Files(
-                    label="Downloads — fixed model (prep.stl) + review for "
-                          "the print shop (review.md)")
+                    label="Downloads — fixed model (prep.3mf with its print "
+                          "settings, prep.stl) + review for the print shop "
+                          "(review.md)")
+                many = gr.Markdown()
+                table = gr.Dataframe(
+                    headers=["File", "Verdict", "Longest side (mm)",
+                             "Prints well from (mm)", "Supports", "Brim",
+                             "Summary", "Problem"], interactive=False,
+                    wrap=True, visible=False)
+                bundle = gr.File(label="All finished models + summary.csv",
+                                 visible=False)
                 report = gr.Markdown()
         gr.Markdown(FOOTER)
-        go.click(run,
-                 inputs=[file, printer, resize, print_mm, unit, nozzle,
-                         material, fix, orient, fem],
-                 outputs=[badge, report, gallery, downloads])
+        controls = [printer, resize, print_mm, unit, nozzle, material, fix,
+                    orient, fem, base, hollow, wall, colours]
+        go.click(run, inputs=[file] + controls,
+                 outputs=[badge, report, gallery, downloads, ready])
+        if can_open:                         # not on a server for others
+            opener.click(_open, inputs=[ready], outputs=[opened])
+        go_many.click(lambda: (gr.update(visible=True), gr.update(visible=True)),
+                      outputs=[table, bundle]).then(
+            run_many, inputs=[files] + controls, outputs=[many, table, bundle])
     # one worker: free Space CPUs choke on parallel FEM/analysis jobs
     try:
         demo.queue(default_concurrency_limit=1)

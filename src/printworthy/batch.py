@@ -1,116 +1,98 @@
-"""Folder mode: run the one-call pipeline over every mesh in a directory.
+"""Folder mode: the one-call pipeline over every model in a folder.
 
     batch_prep(folder_in, folder_out, **prep_kwargs)
         -> {"ok", "n_total", "n_ok", "results": [...], "summary_csv", "note"}
 
-Design constraints (deliberate):
-  * SEQUENTIAL — one mesh at a time (16 GB shared box; the pipeline itself is
-    already compute-capped). No pools, no threads.
-  * NEVER-RAISE per file — a bad mesh yields an error row, not a crash.
-  * `printworthy.pipeline.prep` is imported LAZILY inside the function, so this
-    module imports clean standalone and degrades with a clear note if the
-    pipeline layer is not built/installed yet.
-
-Outputs per run: ``summary.csv`` in `folder_out` (one row per input, scalar
-fields of each PrepResult flattened into columns) plus, per file, the full
-PrepResult as ``<stem>.result.json`` (best-effort, `default=str`).
+One model at a time, so a folder needs no more memory than a single model. A file that fails
+gets a line that says why; it never stops the others. `folder_out` gets, per model, a folder
+with everything prep() makes, plus the finished <name>.stl of all models side by side, ready to
+be dragged into a slicer, and one table, summary.csv, that is written after every model.
 """
 from __future__ import annotations
 
 import csv
-import json
 import os
+import re
+import shutil
 import time
 
 MESH_EXTS = (".stl", ".obj", ".ply", ".off", ".3mf", ".glb", ".gltf")
+COLUMNS = ("file", "name", "verdict", "seconds", "longest_mm", "height_mm", "prints_well_from_mm", "too_thin_pct",
+           "surface_kept_pct", "supports", "brim", "headline", "error")
 
 
-def _scalars(d, prefix="", out=None):
-    """Flatten top-level (and one level nested) scalar fields of a PrepResult
-    dict for the CSV. Schema-agnostic on purpose — the PrepResult shape may
-    evolve; anything non-scalar is skipped."""
-    out = {} if out is None else out
-    if not isinstance(d, dict):
-        return out
-    for k, v in d.items():
-        key = f"{prefix}{k}"
-        if isinstance(v, (str, int, float, bool)) or v is None:
-            out[key] = v
-        elif isinstance(v, dict) and not prefix:      # one nested level only
-            _scalars(v, prefix=f"{k}.", out=out)
+def models_in(folder):
+    """The model files directly inside a folder, sorted."""
+    return sorted(os.path.join(folder, f) for f in os.listdir(folder) if f.lower().endswith(MESH_EXTS))
+
+
+def names(files):
+    """One folder name per file. chair.glb and chair.stl must not end up in the same one."""
+    out, taken = [], {"summary"}
+    for f in files:
+        base = n = re.sub(r"[^\w\-. ]+", "_", os.path.splitext(os.path.basename(f))[0]).strip(" .") or "model"
+        i = 2
+        while n.lower() in taken:                      # Windows does not tell Chair from chair
+            n, i = f"{base}_{i}", i + 1
+        taken.add(n.lower())
+        out.append(n)
     return out
 
 
-def batch_prep(folder_in, folder_out, **prep_kwargs):
-    """Run ``printworthy.prep`` on every mesh file directly inside `folder_in`
-    (non-recursive, sorted, sequential); write per-file JSON results and a
-    ``summary.csv`` to `folder_out`. Never raises."""
+def _row(res):
+    """What someone with forty models wants to see at a glance."""
+    pose = (res.get("print_ready") or {}).get("pose") or {}
+    adv, st, rev = res.get("size_advice") or {}, res.get("print_settings"), res.get("review") or {}
+    ext = [x for x in (res.get("extents_mm") or []) if isinstance(x, (int, float))]
+    return dict(verdict=res.get("verdict"), headline=res.get("headline"), error=res.get("error") or res.get("rejected"),
+                longest_mm=round(max(ext), 1) if ext else None, height_mm=pose.get("height_mm"), prints_well_from_mm=adv.get("good_mm"),
+                too_thin_pct=adv.get("thin_pct"), surface_kept_pct=rev.get("surface_kept_pct"),
+                supports=None if st is None else ("yes" if st.get("support_material") else "no"),
+                brim=None if st is None else ("yes" if st.get("brim_width") else "no"))
+
+
+def batch_prep(folder_in, folder_out, files=None, progress=None, **prep_kwargs):
+    """Run prep on every model directly inside `folder_in` (sorted), or on the paths in `files`.
+    `progress(i, n, row)` is called after each. Never raises."""
+    empty = {"ok": False, "n_total": 0, "n_ok": 0, "results": [], "summary_csv": None}
     try:
-        try:
-            from printworthy.pipeline import prep  # lazy: may not exist yet
-        except Exception as e:
-            return {"ok": False, "n_total": 0, "n_ok": 0, "results": [],
-                    "summary_csv": None,
-                    "note": ("printworthy.pipeline is not available "
-                             f"({type(e).__name__}: {e}) - batch mode needs the "
-                             "pipeline layer; nothing was processed")}
-
-        folder_in, folder_out = str(folder_in), str(folder_out)
-        if not os.path.isdir(folder_in):
-            return {"ok": False, "n_total": 0, "n_ok": 0, "results": [],
-                    "summary_csv": None,
-                    "note": f"input folder not found: {folder_in}"}
+        from .pipeline import prep
+        if files is None:
+            folder_in = str(folder_in)
+            if not os.path.isdir(folder_in):
+                return dict(empty, note=f"input folder not found: {folder_in}")
+            files = models_in(folder_in)
+        if not files:
+            return dict(empty, note=f"no models ({', '.join(MESH_EXTS)}) in {folder_in}")
+        folder_out = str(folder_out)
         os.makedirs(folder_out, exist_ok=True)
-
-        files = sorted(f for f in os.listdir(folder_in)
-                       if f.lower().endswith(MESH_EXTS))
-        results = []
-        for name in files:                       # SEQUENTIAL, one at a time
-            path = os.path.join(folder_in, name)
-            stem = os.path.splitext(name)[0]
-            row = {"file": name, "ok": False, "seconds": None, "error": None}
+        table, rows, saved = os.path.join(folder_out, "summary.csv"), [], True
+        for i, (path, name) in enumerate(zip(files, names(files)), 1):
+            row = dict.fromkeys(COLUMNS)
+            row.update(file=os.path.basename(path), name=name)
             t0 = time.perf_counter()
             try:
-                res = prep(path, out_dir=os.path.join(folder_out, stem),
-                           **prep_kwargs)
-                row["seconds"] = round(time.perf_counter() - t0, 2)
-                if isinstance(res, dict):
-                    row["ok"] = bool(res.get("ok", True))
-                    row.update({k: v for k, v in _scalars(res).items()
-                                if k not in row})
-                    try:                          # full result, best-effort
-                        with open(os.path.join(folder_out, f"{stem}.result.json"),
-                                  "w", encoding="utf-8") as fh:
-                            json.dump(res, fh, indent=2, default=str)
-                    except Exception:
-                        pass
-                else:
-                    row["ok"] = res is not None
-            except Exception as e:               # never-raise per file
-                row["seconds"] = round(time.perf_counter() - t0, 2)
-                row["error"] = f"{type(e).__name__}: {e}"
-            results.append(row)
-
-        summary_csv = os.path.join(folder_out, "summary.csv")
-        try:
-            cols = ["file", "ok", "seconds", "error"]
-            cols += sorted({k for r in results for k in r} - set(cols))
-            with open(summary_csv, "w", newline="", encoding="utf-8") as fh:
-                w = csv.DictWriter(fh, fieldnames=cols, extrasaction="ignore")
-                w.writeheader()
-                w.writerows(results)
-        except Exception as e:
-            summary_csv = None
-            for r in results:
-                r.setdefault("error", f"summary.csv write failed: {e}")
-
-        n_ok = sum(1 for r in results if r["ok"])
-        return {"ok": n_ok == len(results) and bool(results),
-                "n_total": len(results), "n_ok": n_ok, "results": results,
-                "summary_csv": summary_csv,
-                "note": (f"{n_ok}/{len(results)} meshes prepped from {folder_in}"
-                         if results else f"no mesh files ({', '.join(MESH_EXTS)}) "
-                                         f"in {folder_in}")}
-    except Exception as e:                        # never-raise, period
-        return {"ok": False, "n_total": 0, "n_ok": 0, "results": [],
-                "summary_csv": None, "note": f"batch failed: {e}"}
+                res = prep(path, out_dir=os.path.join(folder_out, name), **prep_kwargs)
+                row.update(_row(res))
+                stl = (res.get("files") or {}).get("prep_stl")
+                if stl and res.get("verdict") in ("PASS", "WARN"):
+                    shutil.copyfile(stl, os.path.join(folder_out, name + ".stl"))
+            except Exception as e:                     # one bad file must not stop the rest
+                row.update(verdict="ERROR", error=f"{type(e).__name__}: {e}")
+            row["seconds"] = round(time.perf_counter() - t0, 1)
+            rows.append(row)
+            try:
+                with open(table, "w", newline="", encoding="utf-8-sig") as fh:      # so that Excel reads it right
+                    w = csv.DictWriter(fh, COLUMNS)
+                    w.writeheader()
+                    w.writerows(rows)
+                saved = True
+            except OSError:                            # open in Excel: try again after the next model
+                saved = False
+            if progress:
+                progress(i, len(files), row)
+        n_ok = sum(r["verdict"] in ("PASS", "WARN") for r in rows)
+        return {"ok": n_ok == len(rows), "n_total": len(rows), "n_ok": n_ok, "results": rows, "summary_csv": table if saved else None,
+                "note": f"{n_ok} of {len(rows)} models are ready in {folder_out}" + ("" if saved else "; summary.csv could not be written (is it open?)")}
+    except Exception as e:
+        return dict(empty, note=f"folder mode failed: {type(e).__name__}: {e}")

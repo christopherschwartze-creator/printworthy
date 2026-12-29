@@ -328,9 +328,31 @@ def _fix_section(result):
     if pose.get("foot_cut_mm"):
         did.append(f"shaved {pose['foot_cut_mm']} mm off the bottom for a flat foot "
                    f"({pose.get('foot_area_mm2')} mm2)")
+    b, h = pr.get("base") or {}, pr.get("hollow") or {}
+    if b.get("ok"):
+        did.append(f"set it on a {b['kind']} base, {b['width_mm'][0]:g} x {b['width_mm'][1]:g} mm and "
+                   f"{b['height_mm']:g} mm high (total height {b['height_total_mm']:g} mm)")
+    if h.get("ok"):
+        did.append(f"took the inside out to a wall of {h['wall_mm']:g} mm ({h['solid_ml']:g} -> {h['print_ml']:g} ml, "
+                   f"{h['saved_pct']:.0f}% less) with {len(h['holes'])} drain holes of {h['hole_mm']:g} mm near the bottom")
     if did:
         lines.append("To make it printable: " + "; ".join(did) + ".")
         lines.append("")
+    for part, what in ((b, "base"), (h, "hollowing")):
+        if part and not part.get("ok"):
+            lines += [f"No {what}: {part.get('note') or 'it did not give a sound part'}.", ""]
+    if h.get("ok"):
+        lines += ["Print the hollow part tilted or on supports, so that the build plate does not close the drain "
+                  "holes, and wash and cure the inside.", ""]
+    if (result.get("size_advice") or {}).get("line"):
+        lines += ["**Size:** " + result["size_advice"]["line"], ""]
+    if (result.get("files") or {}).get("project_3mf"):
+        st = result.get("print_settings") or {}
+        what = [f"{st['layer_height']} mm layers"] if st.get("layer_height") else []
+        what.append("supports" if st.get("support_material") else "no supports")
+        if st.get("brim_width"):
+            what.append(f"a {st['brim_width']} mm brim")
+        lines += [f"`prep.3mf` is the same part with these settings: {', '.join(what)}.", ""]
     if fx.get("note"):
         lines.append(f"_{fx['note']}_")
         lines.append("")
@@ -414,15 +436,14 @@ def _resin_section(result):
     if not rr:
         return []
     lines = ["## Resin checks", ""]
-    for fl in rr.get("flags") or []:
-        lines.append(f"- [WARN] {fl}")
-    if not (rr.get("flags") or []):
-        lines.append("- no resin-specific flags")
+    done = ((result.get("print_ready") or {}).get("hollow") or {}).get("ok")
     h = rr.get("hollow") or {}
-    if h.get("suggested"):
-        lines.append(f"- hollowing suggested "
-                     f"(~{h.get('material_saved_pct')}% resin saved; "
-                     "needs a drain hole)")
+    # the hollowing hint is one of the flags: say it once, and not when it was done
+    flags = [fl for fl in rr.get("flags") or [] if not fl.startswith("hollowing to a")]
+    lines += [f"- [WARN] {fl}" for fl in flags] or ["- no resin-specific flags"]
+    if h.get("suggested") and not done:
+        lines.append(f"- hollowing suggested (~{h.get('material_saved_pct')}% resin saved): "
+                     "`--hollow` does it and drills the drain holes")
     lines.append("")
     return lines
 
@@ -1085,6 +1106,7 @@ def _rv_fields(result):
     # upstream anchors may already start with "about ..." while the size
     # sentence supplies its own "about" — strip it so the page never reads
     # "about about the size of an egg"
+    f["size_advice"] = _rv_get(result, "size_advice_plain")
     f["size_anchor"] = re.sub(r"^\s*about\s+", "", str(sa), flags=re.I)
 
     us = _rv_get(result, "units_source")
@@ -1399,6 +1421,8 @@ def _rv_size(f):
                   "this model is nearly flat, like a cardboard cutout. If you "
                   "expected a full 3D object, look at the pictures below "
                   "before paying for a print.", ""]
+    if f.get("size_advice"):
+        lines += [_rv_plain_text(f["size_advice"]), ""]
     lines += [f"If \"{f['size_anchor']}\" sounds wrong, don't worry — nothing "
               "is broken, and every warning below depends on the size, so fix "
               "this FIRST. One thing to do: tell the print shop the real size "

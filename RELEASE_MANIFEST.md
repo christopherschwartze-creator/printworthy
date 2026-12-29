@@ -3,8 +3,10 @@
 The clean OSS perimeter (LICENSE, README, THIRD_PARTY_NOTICES, pyproject, license_guard,
 CHANGELOG) is complete in this directory. This manifest specifies **exactly which source
 modules vendor into the package** (and which must be kept out), plus the remaining mechanical
-steps and the conscious caveats. Source lives in the development monorepo at
-`C:\Users\mecht\Project_EI\3DEI\Forge`.
+steps and the conscious caveats.
+
+> Written before the first release, kept for the record. The steps below are done, and the auto-rig
+> tool is not part of this package.
 
 ## Target layout (after vendoring)
 ```
@@ -81,11 +83,8 @@ it via `_deform_score`.)
   the README states this honestly; don't market past "schema-correct / re-loads / poses under
   our LBS — confirm in-tool".
 
-## Premium exclusions
+## Nothing is held back
 
-The real implementations behind three roadmap stubs in this repo — FEM warp pre-compensation,
-the bureau/B2B print-quote engine (`quote.py`), and stress-mapped multi-material — live
-in a **separate, proprietary package** (`meshprep_pro`, its own private git repository, not this
-one). The stubs in this public repo stay exactly as documentation of the build plan; they are
-not implemented here and this repo does not depend on `meshprep_pro`. `meshprep_pro` is not
-published anywhere as of this note.
+Since December 2026 there is no paid edition. Warp pre-compensation, price quotes, two-material
+printing and printing in several colours, once planned as paid extras, are part of this package
+under the same MIT licence.
